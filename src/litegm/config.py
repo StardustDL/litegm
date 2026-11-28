@@ -119,6 +119,19 @@ class InjectMapping(BaseModel):
     path: str = "inputs"
 
 
+class InjectObjectMapping(BaseModel):
+    """Where an object-valued request extra (e.g. TTS emotion vectors) is written.
+
+    ``keys`` is the allowed key set; unknown keys are rejected before submission
+    when the API can check them, and filtered here so a hand-written config cannot
+    inject arbitrary node inputs.
+    """
+
+    node: str
+    path: str = "inputs"
+    keys: list[str] = Field(default_factory=list)
+
+
 class ImageSlot(BaseModel):
     node: str | None = None
     start_node: str | None = None
@@ -144,6 +157,9 @@ class ModelConstraints(BaseModel):
     n_max: int = 4
     output_formats: list[str] = Field(default_factory=lambda: ["png"])
     backgrounds: list[str] = Field(default_factory=lambda: ["opaque", "auto"])
+    seed_max: int = Field(default=2**62, ge=1)
+    """Upper bound for generated/user-supplied seeds; some nodes (e.g. TTS)
+    accept only 32-bit seeds."""
     quality_map: dict[str, dict[str, Any]] = Field(default_factory=dict)
     """Maps OpenAI ``quality`` values to workflow parameters, e.g.
     ``{"high": {"steps": 40}, "low": {"steps": 8}}``. Applied through the
@@ -177,9 +193,15 @@ class ModelVariant(BaseModel):
     backend: str
     template: str
     inject: dict[str, InjectMapping] = Field(default_factory=dict)
+    inject_object: dict[str, InjectObjectMapping] = Field(default_factory=dict)
+    """Object-valued request extras, e.g. ``emotion: {node: "125"}`` for TTS vectors."""
     static: dict[str, Any] = Field(default_factory=dict)
     """Static values applied first, keyed as ``"<node>.<path>"`` (e.g. ``"474.inputs.switch": true``)."""
     defaults: dict[str, Any] = Field(default_factory=dict)
+    voices: list[str] = Field(default_factory=list)
+    """Optional reference-voice catalog exposed through ``/v1/models`` (TTS models)."""
+    languages: list[str] = Field(default_factory=list)
+    """Optional language catalog exposed through ``/v1/models`` (TTS models)."""
     constraints: ModelConstraints = Field(default_factory=ModelConstraints)
     image_slots: ImageSlots | None = None
     encoder_node: str | None = None

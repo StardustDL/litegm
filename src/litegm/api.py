@@ -161,19 +161,18 @@ def _build_response(
     }
 
 
-async def _run_sync(
-    *,
-    state: Any,
-    req: GenerationRequest,
-) -> dict[str, Any]:
-    """Create, run and wait for a task; translate the outcome into an OpenAI body."""
+async def run_task_sync(state: Any, req: GenerationRequest) -> Any:
+    """Create, run and wait for a task, returning the final task row.
+
+    Shared by the synchronous image and speech endpoints: on success the caller
+    reads the artifacts, on failure the task error is re-raised in OpenAI shape.
+    A task that outlives ``server.sync_timeout_s`` raises ``SyncTimeoutError``
+    (the response carries ``X-Litegm-Task-Id`` and the job keeps running).
+    """
     cfg: Config = state.config
     engine: Engine = state.engine
     tasks: TaskStore = state.tasks
-    artifacts: ArtifactStore = state.artifacts
 
-    variant = cfg.variant(req.task_type, req.model_alias)
-    normalized = validate_request(req, variant, is_edit=req.task_type.endswith("edit"))
     task = await engine.submit(req)
     runner = asyncio.create_task(engine.run(task, req))
     state.running[task.id] = runner
@@ -192,20 +191,7 @@ async def _run_sync(
     if final is None:
         raise LiteGMError("task disappeared", status=500, code="internal_error")
     if final.status == "succeeded":
-        arts = [a for a in tasks.list_artifacts(task.id) if a.kind == "image"]
-        if arts and arts[0].width and arts[0].height:
-            size = f"{arts[0].width}x{arts[0].height}"
-        else:
-            size = f"{normalized['width']}x{normalized['height']}"
-        return _build_response(
-            state, task.id,
-            response_format=req.response_format,
-            size=size,
-            quality=req.quality,
-            output_format=normalized["output_format"],
-            background=normalized["background"],
-            created=req.created,
-        )
+        return final
     if final.status == "cancelled":
         raise LiteGMError("The request was cancelled.", status=409,
                           type="invalid_request_error", code="task_cancelled")
@@ -216,6 +202,35 @@ async def _run_sync(
         type="server_error" if int(err.get("status", 422)) >= 500 else "invalid_request_error",
         code=err.get("code", "generation_failed"),
         details=err.get("details") or {},
+    )
+
+
+async def _run_sync(
+    *,
+    state: Any,
+    req: GenerationRequest,
+) -> dict[str, Any]:
+    """Create, run and wait for an image task; translate the outcome into an OpenAI body."""
+    cfg: Config = state.config
+    tasks: TaskStore = state.tasks
+
+    variant = cfg.variant(req.task_type, req.model_alias)
+    normalized = validate_request(req, variant, is_edit=req.task_type.endswith("edit"))
+    final = await run_task_sync(state, req)
+
+    arts = [a for a in tasks.list_artifacts(final.id) if a.kind == "image"]
+    if arts and arts[0].width and arts[0].height:
+        size = f"{arts[0].width}x{arts[0].height}"
+    else:
+        size = f"{normalized['width']}x{normalized['height']}"
+    return _build_response(
+        state, final.id,
+        response_format=req.response_format,
+        size=size,
+        quality=req.quality,
+        output_format=normalized["output_format"],
+        background=normalized["background"],
+        created=req.created,
     )
 
 
@@ -583,7 +598,22 @@ async def list_models(request: Request) -> dict[str, Any]:
                 "object": "model",
                 "created": created,
                 "owned_by": "litegm",
-                "capabilities": caps,
+                "capabilities": {
+                    **caps,
+                    "accepts_voice": "voice" in m.inject,
+                    "accepts_language": "language" in m.inject,
+                    "accepts_emotion": "emotion" in m.inject_object,
+                    "accepts_emotion_alpha": "emotion_alpha" in m.inject,
+                    "accepts_duration_factor": "duration_factor" in m.inject,
+                    "accepts_reference_text": "reference_text" in m.inject,
+                    **(
+                        {"emotion_keys": m.inject_object["emotion"].keys}
+                        if "emotion" in m.inject_object and m.inject_object["emotion"].keys
+                        else {}
+                    ),
+                    **({"voices": m.voices} if m.voices else {}),
+                    **({"languages": m.languages} if m.languages else {}),
+                },
             })
     for family in cfg.routing.video_families:
         variants = {

@@ -53,10 +53,31 @@ def _fmt_num(value: float) -> str:
     return f"{value:g}" if isinstance(value, float) else str(value)
 
 
-def _constraint_lines(variant: Any) -> list[str]:
+def _constraint_lines(variant: Any, task_name: str = "") -> list[str]:
     """Human-readable capability summary for one configured alias."""
     c = variant.constraints
     bits: list[str] = []
+    if task_name.startswith("audio"):
+        # Sizes and image slots do not apply to audio; TTS-specific request
+        # fields are derived from the configured inject points.
+        bits.append(f"output_formats={','.join(c.output_formats)}")
+        if c.duration_max is not None:
+            bits.append(
+                f"seconds {_fmt_num(c.duration_min or 0)}-{_fmt_num(c.duration_max)}"
+                f" (default {_fmt_num(c.duration_default or 0)}, "
+                f"step {_fmt_num(c.duration_step or 0)})"
+            )
+        for field in ("voice", "language", "reference_text", "emotion_alpha", "duration_factor"):
+            if field in variant.inject:
+                bits.append(f"accepts `{field}`")
+        if "emotion" in variant.inject_object:
+            keys = variant.inject_object["emotion"].keys
+            bits.append("emotion keys " + ",".join(keys) if keys else "accepts `emotion` vector")
+        if variant.voices:
+            bits.append(f"{len(variant.voices)} reference voices")
+        if variant.languages:
+            bits.append("languages " + ",".join(variant.languages))
+        return bits
     bits.append(f"size_policy={c.size_policy}, default_size={c.default_size}, "
                 f"edges {c.min_edge}-{c.max_edge} step {c.size_step}")
     if c.max_pixels:
@@ -100,7 +121,7 @@ def _model_sections(state: Any) -> list[str]:
                 out.append(f"- endpoints: {', '.join(f'`{e}`' for e in IMAGE_ENDPOINTS)}")
             else:
                 out.append(f"- task: `{task_name}`")
-            out.extend(f"- {line}" for line in _constraint_lines(m))
+            out.extend(f"- {line}" for line in _constraint_lines(m, task_name))
             if m.fallbacks:
                 out.append(f"- fallbacks: {', '.join(f'`{f}`' for f in m.fallbacks)}")
             out.append("")
@@ -259,11 +280,39 @@ def llms_txt(state: Any, *, base_url: str | None = None) -> str:
     add("## Audio API (asynchronous extension)")
     add("")
     add(f"- [POST {base}/v1/audio/generations]({base}/v1/audio/generations): JSON or "
-        "multipart with `input` (music description), `lyrics`, `seconds`, `model`, `seed`.")
+        "multipart with `input` (music description, or the text to speak for TTS "
+        "models), `lyrics`, `seconds`, `model`, `seed`; TTS models also accept "
+        "`voice`, `language`, `emotion`, `emotion_alpha` and `duration_factor`.")
+    add(f"- [POST {base}/v1/audio/speech]({base}/v1/audio/speech): OpenAI-compatible "
+        "synchronous TTS with `model`, `input`, `voice`, `response_format` "
+        "(`mp3` by default; also opus/aac/flac/wav/pcm), `speed`; returns the audio "
+        "bytes directly. TTS extensions: `language`, `emotion`, `emotion_alpha`, "
+        "`duration_factor`.")
     add(f"- [GET {base}/v1/audio/{{id}}]({base}/v1/audio/{{id}}): poll status/progress.")
     add(f"- [GET {base}/v1/audio/{{id}}/content]({base}/v1/audio/{{id}}/content): download FLAC.")
     add(f"- [GET {base}/v1/audio]({base}/v1/audio) and DELETE `{base}/v1/audio/{{id}}`: list "
         "and delete jobs.")
+    add("")
+    add("TTS extra config is request-level and discoverable from `GET /v1/models` "
+        "capabilities: `accepts_voice`/`voices`, `accepts_language`/`languages`, "
+        "`accepts_emotion`/`emotion_keys`, `accepts_emotion_alpha`, "
+        "`accepts_duration_factor`, `accepts_reference_text`. Send `voice`, "
+        "`language`, `emotion` (name -> 0..1.2), `emotion_alpha` (0..1), "
+        "`duration_factor` (0.5..2) and `reference_text` only for models that "
+        "advertise them; omit a field to keep the workflow template's default. "
+        "Invalid keys/values are rejected before GPU work. With the OpenAI SDK pass "
+        "them through `extra_body` (raw JSON: top-level fields).")
+    add("")
+    add("```python")
+    add("r = client.audio.speech.create(")
+    add('    model="<tts alias from /v1/models>",')
+    add('    voice="<voice from capabilities.voices>",')
+    add('    input="你好，这是语音合成测试。",')
+    add('    extra_body={"language": "Chinese", "emotion": {"Happy": 0.2}, '
+        '"emotion_alpha": 0.8},')
+    add(")")
+    add('open("hello.mp3", "wb").write(r.content)')
+    add("```")
     add("")
 
     add("## Async tasks and polling")
@@ -474,11 +523,17 @@ _ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
         },
     },
     "/v1/audio/generations": {
-        "summary": "Create a music/audio job (asynchronous extension)",
+        "summary": "Create a music or speech job (asynchronous extension)",
         "description": (
-            "JSON or multipart with `input` (music description), `lyrics`, `seconds`, "
-            "`model`, `seed`. Duration must fall inside the model's configured range. "
-            "Poll `GET /v1/audio/{audio_id}` and download `/content` when completed."
+            "JSON or multipart with `input` (music description, or the text to speak "
+            "for TTS models), `lyrics`, `seconds`, `model`, `seed`. TTS models also "
+            "accept `voice` (the backend's `voice_name` value), `language`, "
+            "`emotion` (name -> strength), `emotion_alpha` and `duration_factor`; "
+            "read `GET /v1/models` capabilities (`accepts_*`, `voices`, "
+            "`languages`, `emotion_keys`) before sending them. Omitted fields keep "
+            "the workflow template's defaults. Duration must fall inside the "
+            "model's configured range. Poll `GET /v1/audio/{audio_id}` and download "
+            "`/content` when completed."
         ),
         "tags": ["Audio"],
         "example": {
@@ -486,6 +541,29 @@ _ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
             "input": "warm lo-fi hip hop with vinyl crackle and soft piano",
             "lyrics": "[verse] city lights blur into rain",
             "seconds": 30,
+        },
+    },
+    "/v1/audio/speech": {
+        "summary": "Synthesize speech (OpenAI-compatible, synchronous)",
+        "description": (
+            "Returns the audio bytes directly with the requested `response_format` "
+            "(`mp3` by default; opus/aac/flac/wav/pcm are transcoded with ffmpeg). "
+            "`speed` changes playback rate without pitch shift. TTS models accept "
+            "the litegm extensions `language`, `emotion` (name -> 0..1.2), "
+            "`emotion_alpha` (0..1) and `duration_factor` (0.5..2); read "
+            "`GET /v1/models` capabilities (`accepts_*`, `voices`, `languages`, "
+            "`emotion_keys`) before sending them, and omit fields to keep template "
+            "defaults. A 504 with `X-Litegm-Task-Id` means the job outlived "
+            "`server.sync_timeout_s`; it keeps running and can be polled via "
+            "`GET /v1/audio/{id}`."
+        ),
+        "tags": ["Audio"],
+        "example": {
+            "model": "index-tts-2.5",
+            "input": "你好，这是语音合成测试。",
+            "voice": "voices_examples/higgs_audio/zh_man_sichuan.wav",
+            "language": "Chinese",
+            "response_format": "mp3",
         },
     },
     "/v1/tasks/{task_id}": {

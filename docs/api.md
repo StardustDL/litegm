@@ -50,6 +50,24 @@ prompt 中用 `<image1>`、`<image2>`… 指代。
  "routing": "images present -> edit; no images -> generate", "accepts_images": true, ...}}
 ```
 
+TTS 模型还会声明可用的扩展参数目录，agent 应先读这里再传参：
+
+```json
+{"id": "index-tts-2.5", "capabilities": {
+  "task": "audio.generate",
+  "accepts_voice": true, "voices": ["voices_examples/..."],
+  "accepts_language": true, "languages": ["English", "Chinese", "Japanese", "Spanish", "Arabic"],
+  "accepts_emotion": true,
+  "emotion_keys": ["Happy", "Angry", "Sad", "Surprised", "Afraid", "Disgusted", "Calm", "Melancholic"],
+  "accepts_emotion_alpha": true, "accepts_duration_factor": true,
+  "accepts_reference_text": true,
+  "output_formats": ["flac"]
+}}
+```
+
+不同 TTS workflow 的 `voices` / `languages` / `emotion_keys` 可能不同，均由配置声明；不要假设
+`index-tts-2.5` 是唯一别名，也不要写死上面的取值。
+
 ## 视频生成（OpenAI 原生异步协议）
 
 | 方法 | 路径 | 说明 |
@@ -73,17 +91,134 @@ prompt 中用 `<image1>`、`<image2>`… 指代。
 同时提供 `input_reference` 与 `reference_images` 会返回 400；也可直接写具体别名强制路由。
 响应中 `model` 为实际执行的变体，`requested_model` 为调用方传入值（例如族名）。
 
+## 语音合成（OpenAI 兼容，同步）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | `/v1/audio/speech` | OpenAI 语音合成协议，直接返回音频字节 |
+
+请求字段：
+
+| 字段 | 必填 | 说明 |
+|------|------|------|
+| `model` | 否 | `audio.generate` 下的 TTS 别名；省略时选第一个支持 `voice`/`emotion` 的模型 |
+| `input` | 是 | 要朗读的文本 |
+| `voice` | 否 | 后端 `voice_name` 原值；省略时用模板默认音色 |
+| `response_format` | 否 | `mp3`（默认）、`opus`、`aac`、`flac`、`wav`、`pcm`；由 ffmpeg 转码 |
+| `speed` | 否 | 0.25–4.0，变速不变调 |
+| `language` | 否 | litegm 扩展：`English` / `Chinese` / `Japanese` / `Spanish` / `Arabic` |
+| `emotion` | 否 | litegm 扩展：情绪向量对象，键为 `Happy`/`Angry`/`Sad`/`Surprised`/`Afraid`/`Disgusted`/`Calm`/`Melancholic`，值 0–1.2 |
+| `emotion_alpha` | 否 | litegm 扩展：情绪整体强度 0–1，省略时用模板值 |
+| `duration_factor` | 否 | litegm 扩展：0.5–2.0，IndexTTS-2.5 的语速/时长缩放 |
+| `seed` | 否 | litegm 扩展：随机种子，便于复现 |
+
+```bash
+curl -s http://127.0.0.1:8080/v1/audio/speech \
+  -H "Authorization: Bearer $LITEGM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"index-tts-2.5","input":"你好，这是语音合成测试。",
+       "voice":"voices_examples/higgs_audio/zh_man_sichuan.wav",
+       "language":"Chinese","response_format":"mp3",
+       "emotion":{"Happy":0.2,"Calm":0.8}}' \
+  --output hello.mp3
+```
+
+`voice`/`language` 的可选值来自生效配置，可在 `GET /v1/models` 的
+`capabilities.voices` / `capabilities.languages` 中读取。情绪、语种、音色等非法值会在
+提交 ComfyUI 前被拒绝。默认音色/语种由 workflow 模板决定（也可在配置的 `static` 中覆盖，
+例如 `"51.inputs.voice_name": "voices_examples/..."`），每个请求可用 `voice`/`language`
+覆盖；情绪默认全 0（中性），用 `emotion` 按名称启用。同步调用超过
+`server.sync_timeout_s` 时返回 `504` 与 `X-Litegm-Task-Id`，任务继续运行，可用
+`GET /v1/audio/{id}` 轮询并用 `/content` 下载。
+
+需要异步任务协议（例如长文本或统一轮询）时，仍可用下面的
+`POST /v1/audio/generations`。
+
+### TTS 扩展参数（extra config）
+
+OpenAI 的 speech schema 只有 `model`/`input`/`voice`/`response_format`/`speed`；TTS workflow
+的额外可调项由 litegm 以“请求级 extra”提供。**agent 应先读 `GET /v1/models` 的
+`capabilities`，不要猜测字段或取值**：
+
+| capability | 含义 |
+|------------|------|
+| `accepts_voice` + `voices` | 是否支持 `voice`，以及后端可用的 `voice_name` 列表 |
+| `accepts_language` + `languages` | 是否支持 `language`，以及可选语种 |
+| `accepts_emotion` + `emotion_keys` | 是否支持 `emotion`，以及每个工作流的情绪键 |
+| `accepts_emotion_alpha` | 是否支持情绪整体强度 `emotion_alpha` |
+| `accepts_duration_factor` | 是否支持时长/语速缩放 `duration_factor` |
+| `accepts_reference_text` | 是否支持覆盖参考音频转写 `reference_text` |
+
+对应的请求字段在 `/v1/audio/speech` 与 `/v1/audio/generations` 上一致：
+
+| 字段 | 类型 / 范围 | 省略时 |
+|------|-------------|--------|
+| `voice` | 字符串，取 `capabilities.voices` | workflow 模板的默认音色 |
+| `language` | 字符串，取 `capabilities.languages` | 模板默认语种 |
+| `emotion` | 对象：`{情绪键: 0–1.2}`，键取 `capabilities.emotion_keys` | 模板值（当前模板默认全 0，中性） |
+| `emotion_alpha` | 数字 0–1 | 模板值（当前 0.7） |
+| `duration_factor` | 数字 0.5–2.0 | 模板值（当前 1.0） |
+| `reference_text` | 字符串 | 模板中的参考音频转写 |
+| `seed` | 整数，受模型 `seed_max` 限制 | 随机种子 |
+
+`emotion` 可以只传部分键，未传的键保持模板值。未知字段、未知情绪键、越界取值都会在
+提交 ComfyUI 前以 400 拒绝，不会消耗 GPU。
+
+OpenAI SDK 用 `extra_body` 传递这些扩展字段（这是 SDK 的传参方式；直接发 HTTP JSON 时
+放在顶层）：
+
+```python
+r = client.audio.speech.create(
+    model="<tts alias from /v1/models>",
+    voice="<voice from capabilities.voices>",
+    input="你好，这是语音合成测试。",
+    extra_body={
+        "language": "Chinese",
+        "emotion": {"Happy": 0.2, "Calm": 0.8},
+        "emotion_alpha": 0.8,
+        "duration_factor": 1.0,
+    },
+)
+open("hello.mp3", "wb").write(r.content)
+```
+
+异步端点同样接受这些字段：
+
+```bash
+curl -s http://127.0.0.1:8080/v1/audio/generations \
+  -H "Authorization: Bearer $LITEGM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"<tts alias>","input":"你好。","language":"Chinese",
+       "emotion":{"Happy":0.2},"emotion_alpha":0.8}'
+```
+
 ## 音频生成（自定义扩展，异步任务协议）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | `/v1/audio/generations` | `input`（音乐描述 caption）、`lyrics`、`seconds`、`model`、`seed` |
+| POST | `/v1/audio/generations` | `input`（音乐描述 caption，或 TTS 待朗读文本）、`lyrics`、`seconds`、`model`、`seed`；TTS 还可选 `voice`、`language`、`reference_text`、`emotion`、`emotion_alpha`、`duration_factor` |
 | GET | `/v1/audio/{id}` | 轮询状态与进度 |
 | GET | `/v1/audio/{id}/content` | 下载 FLAC |
 | GET | `/v1/audio` | 任务列表 |
 | DELETE | `/v1/audio/{id}` | 删除任务与产物 |
 
-模型别名：`minimax-music3`。时长范围 5–300s，默认 30s。
+模型别名：`minimax-music3`（音乐，时长范围 5–300s，默认 30s）、`index-tts-2.5`
+（文本转语音）。
+
+TTS 的 `input` 是要朗读的文本；`voice` 传后端 `voice_name` 的原值（例如
+`voices_examples/higgs_audio/zh_man_sichuan.wav`），`language` 取后端支持的语种（如 `Chinese`），
+两者不传时沿用 workflow 模板中的默认音色与 `English`。`reference_text` 仅在需要
+覆盖参考音频转写时传入；`emotion` 按名称覆盖模板中的情绪向量（默认全 0，即中性），
+`emotion_alpha` 控制情绪整体强度。语种/音色/情绪不合法会在提交 ComfyUI 前的工作流校验
+中失败，不会消耗 GPU。
+
+```bash
+curl -s http://127.0.0.1:8080/v1/audio/generations \
+  -H "Authorization: Bearer $LITEGM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"index-tts-2.5","input":"你好，这是语音合成测试。",
+       "voice":"voices_examples/higgs_audio/zh_man_sichuan.wav","language":"Chinese"}'
+```
 
 ## GET /v1/health
 
@@ -155,8 +290,8 @@ prompt 中用 `<image1>`、`<image2>`… 指代。
 
 1. `GET /llms.txt` —— 读取本部署的别名、约束与调用示例（无需鉴权）。
 2. `GET /v1/models`（带 Bearer）—— 拿到实际可用的 `id` 与 `capabilities`；**不要猜测模型名**。
-3. 按任务类型选端点：图像走 `/v1/images*`（同步），视频 `/v1/videos`、音频
-   `/v1/audio/generations`（异步）。
+3. 按任务类型选端点：图像走 `/v1/images*`（同步），语音合成 `/v1/audio/speech`
+   （同步），视频 `/v1/videos`、音乐/TTS 任务 `/v1/audio/generations`（异步）。
 4. 图像调用若返回 504，用响应头 `X-Litegm-Task-Id` 轮询 `GET /v1/tasks/{id}`；
    异步任务按 2–5 秒退避轮询，完成后下载 `/content`。
 5. 需要机器可读 schema 时用 `/openapi.json`（可直接生成工具定义或客户端）。

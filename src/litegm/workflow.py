@@ -85,6 +85,19 @@ def inject_values(workflow: dict[str, Any], variant: ModelVariant, values: dict[
             continue
         _set_path(workflow, mapping.node, mapping.path, value)
         applied[name] = value
+    # Object-valued extras (TTS emotion vectors) map onto individual node inputs.
+    for name, mapping in variant.inject_object.items():
+        obj = values.get(name)
+        if not isinstance(obj, dict):
+            continue
+        allowed = set(mapping.keys)
+        for key, value in obj.items():
+            if allowed and key not in allowed:
+                continue
+            if not isinstance(value, (str, int, float, bool)):
+                continue
+            _set_path(workflow, mapping.node, f"{mapping.path}.{key}", value)
+            applied[f"{name}.{key}"] = value
     # The switch feeds the encoder from the user's own prompt; keep it in sync so
     # the pass-through branch cannot silently emit the template's empty string.
     if "prompt" in applied and "passthrough" in variant.inject:
@@ -96,6 +109,27 @@ def inject_values(workflow: dict[str, Any], variant: ModelVariant, values: dict[
         )
         applied["passthrough"] = applied["prompt"]
     return applied
+
+
+def extra_inject_values(variant: ModelVariant, extra: dict[str, Any]) -> dict[str, Any]:
+    """Request ``extra`` values whose names match a configured inject point.
+
+    Audio requests carry model-specific knobs this way (music ``lyrics``, TTS
+    ``voice``/``language``/``reference_text`` and the ``emotion`` object): the map
+    stays in configuration and only keys the variant actually injects are
+    forwarded.
+    """
+    values = {
+        name: extra[name]
+        for name in variant.inject
+        if name in extra and isinstance(extra[name], (str, int, float, bool))
+    }
+    values.update({
+        name: extra[name]
+        for name in variant.inject_object
+        if name in extra and isinstance(extra[name], dict)
+    })
+    return values
 
 
 # -- image slot wiring ------------------------------------------------------

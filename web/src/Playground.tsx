@@ -60,7 +60,7 @@ const MODES: ModeDef[] = [
   { id: "image.generate", label: "文生图", short: "T2I", hint: "由提示词直接生成图片，可选尺寸、数量与输出格式。", icon: IconImage },
   { id: "image.edit", label: "图生图", short: "I2I", hint: "上传编辑目标与参考图，按提示词改写画面。", icon: IconEdit },
   { id: "video.generate", label: "视频", short: "VIDEO", hint: "文生视频 / 图生视频 / 参考生视频，时长受模型约束。", icon: IconVideo },
-  { id: "audio.generate", label: "音频", short: "AUDIO", hint: "由描述与歌词生成音乐片段。", icon: IconAudio },
+  { id: "audio.generate", label: "音频", short: "AUDIO", hint: "音乐生成，或文本转语音（可指定音色与语种）。", icon: IconAudio },
 ];
 
 type RefFile = {
@@ -97,6 +97,14 @@ const PRESETS: Record<Mode, Array<{ label: string; text: string }>> = {
   ],
 };
 
+/** Speech presets: TTS models read the prompt instead of treating it as a caption. */
+const TTS_PRESETS: Array<{ label: string; text: string }> = [
+  { label: "中文问候", text: "你好，欢迎使用 litegm 语音合成。" },
+  { label: "中文叙事", text: "窗外的雨下了一整夜，清晨的街道安静得能听见脚步声。" },
+  { label: "English", text: "Welcome to litegm. This is a text to speech test." },
+  { label: "情绪示例", text: "我真的没有想到，事情会变成这样。" },
+];
+
 /* ------------------------------------------------------------- constraints */
 
 type CatalogModel = {
@@ -110,6 +118,31 @@ function tasksOf(m: ModelInfo): string[] {
   if (Array.isArray(task)) return task.map(String);
   if (typeof task === "string") return [task];
   return [];
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+}
+
+function voiceLabel(value: string): string {
+  const base = value.split("/").pop() ?? value;
+  return base.replace(/\.wav$/i, "");
+}
+
+/** IndexTTS emotion keys are config-driven; this only localises the common ones. */
+const EMOTION_LABELS: Record<string, string> = {
+  Happy: "开心",
+  Angry: "生气",
+  Sad: "悲伤",
+  Surprised: "惊讶",
+  Afraid: "恐惧",
+  Disgusted: "厌恶",
+  Calm: "平静",
+  Melancholic: "忧郁",
+};
+
+function emotionLabel(key: string): string {
+  return EMOTION_LABELS[key] ?? key;
 }
 
 function modelsForMode(catalog: CatalogModel[], mode: Mode): CatalogModel[] {
@@ -262,12 +295,22 @@ async function submitVideo(apiKey: string, fields: Record<string, string>, files
   return { id: String(id) };
 }
 
-async function submitAudio(apiKey: string, fields: Record<string, string>): Promise<{ id: string }> {
+async function submitAudio(
+  apiKey: string,
+  fields: Record<string, string>,
+  emotion: Record<string, number> = {},
+  emotionAlpha = "",
+): Promise<{ id: string }> {
   const body: Record<string, unknown> = {
     model: fields.model,
     input: fields.prompt,
     lyrics: fields.lyrics || "",
   };
+  if (fields.voice) body.voice = fields.voice;
+  if (fields.language) body.language = fields.language;
+  // Send every touched emotion, including explicit 0 (overrides a template value).
+  if (Object.keys(emotion).length) body.emotion = emotion;
+  if (emotionAlpha !== "") body.emotion_alpha = Number(emotionAlpha);
   if (fields.seconds) body.seconds = Number(fields.seconds);
   if (fields.seed) body.seed = Number(fields.seed);
   const res = await fetch("/v1/audio/generations", {
@@ -300,9 +343,13 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
     seed: "",
     seconds: "",
     lyrics: "",
+    voice: "",
+    language: "",
     inputMode: "text",
   });
   const [files, setFiles] = useState<RefFile[]>([]);
+  const [emotions, setEmotions] = useState<Record<string, number>>({});
+  const [emotionAlpha, setEmotionAlpha] = useState("");
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -311,6 +358,10 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const [polled, setPolled] = useState<TaskDetail | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
+  const submittedRef = useRef(onSubmitted);
+  useEffect(() => {
+    submittedRef.current = onSubmitted;
+  }, [onSubmitted]);
 
   const loadCatalog = useCallback(async () => {
     setLoadingCatalog(true);
@@ -356,6 +407,23 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const isVideo = mode === "video.generate";
   const isAudio = mode === "audio.generate";
   const isImage = mode === "image.generate" || mode === "image.edit";
+  const acceptsVoice = isAudio && Boolean(selectedModel?.capabilities?.accepts_voice);
+  const acceptsLanguage = isAudio && Boolean(selectedModel?.capabilities?.accepts_language);
+  const acceptsEmotion = isAudio && Boolean(selectedModel?.capabilities?.accepts_emotion);
+  const acceptsEmotionAlpha = isAudio && Boolean(selectedModel?.capabilities?.accepts_emotion_alpha);
+  const isTts = isAudio && (acceptsVoice || acceptsLanguage || acceptsEmotion);
+  const voiceOptions = useMemo(
+    () => stringList(selectedModel?.capabilities?.voices),
+    [selectedModel],
+  );
+  const languageOptions = useMemo(
+    () => stringList(selectedModel?.capabilities?.languages),
+    [selectedModel],
+  );
+  const emotionKeys = useMemo(
+    () => stringList(selectedModel?.capabilities?.emotion_keys),
+    [selectedModel],
+  );
   const needsImages = mode === "image.edit" || (isVideo && fields.inputMode !== "text");
   const maxImages =
     mode === "image.edit"
@@ -373,6 +441,33 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       return f;
     });
   }, [modeModels]);
+
+  // Drop TTS-only fields when the newly selected audio model does not accept them.
+  useEffect(() => {
+    setFields((f) => {
+      const next = { ...f };
+      let changed = false;
+      if (!acceptsVoice && f.voice) {
+        next.voice = "";
+        changed = true;
+      }
+      if (!acceptsLanguage && f.language) {
+        next.language = "";
+        changed = true;
+      }
+      return changed ? next : f;
+    });
+  }, [acceptsVoice, acceptsLanguage]);
+
+  // Emotion vectors only apply to TTS models; drop stale values otherwise.
+  useEffect(() => {
+    if (!acceptsEmotion) {
+      setEmotions((prev) => (Object.keys(prev).length ? {} : prev));
+    }
+    if (!acceptsEmotionAlpha) {
+      setEmotionAlpha((prev) => (prev ? "" : prev));
+    }
+  }, [acceptsEmotion, acceptsEmotionAlpha]);
 
   // Clamp n / format / duration to the selected model's real constraints.
   useEffect(() => {
@@ -407,26 +502,32 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   useEffect(() => {
     if (!taskId) return;
     let stopped = false;
+    let settled = false;
     const tick = async () => {
       try {
         const d = await api.task(taskId);
         if (stopped || !alive.current) return;
         setPolled(d);
         if (!["queued", "submitting", "running"].includes(d.status)) {
+          if (settled) return;
+          settled = true;
           window.clearInterval(timer);
-          onSubmitted();
+          // Notify through a ref: the parent's inline callback changes identity on
+          // every render, and depending on it here restarted the poll (new signed
+          // URLs reloaded the audio/video preview every second).
+          submittedRef.current();
         }
       } catch {
         /* transient */
       }
     };
-    void tick();
     const timer = window.setInterval(tick, 2500);
+    void tick();
     return () => {
       stopped = true;
       window.clearInterval(timer);
     };
-  }, [taskId, onSubmitted]);
+  }, [taskId]);
 
   const set = (k: string, v: string) => setFields((f) => ({ ...f, [k]: v }));
 
@@ -483,7 +584,9 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const clearAll = () => {
     files.forEach((f) => URL.revokeObjectURL(f.url));
     setFiles([]);
-    setFields((f) => ({ ...f, prompt: "", lyrics: "", seed: "" }));
+    setFields((f) => ({ ...f, prompt: "", lyrics: "", voice: "", language: "", seed: "" }));
+    setEmotions({});
+    setEmotionAlpha("");
     setTaskId(null);
     setPolled(null);
     setError(null);
@@ -496,7 +599,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       return;
     }
     if (!fields.prompt?.trim()) {
-      setError(isAudio ? "请填写音乐描述" : "请填写提示词");
+      setError(isAudio ? (isTts ? "请填写朗读文本" : "请填写音乐描述") : "请填写提示词");
       return;
     }
     if (mode === "image.edit" && files.length === 0) {
@@ -521,7 +624,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       } else if (isVideo) {
         res = await submitVideo(apiKey, { ...fields, model: selectedModel.id }, ordered);
       } else {
-        res = await submitAudio(apiKey, { ...fields, model: selectedModel.id });
+        res = await submitAudio(apiKey, { ...fields, model: selectedModel.id }, emotions, emotionAlpha);
       }
       setTaskId(res.id);
       toast.push("success", "任务已提交", `${selectedModel.id} · ${shortId(res.id)}`);
@@ -536,6 +639,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const reuse = () => {
     if (!polled) return;
     const req = polled.request ?? {};
+    const extra = (req.extra ?? {}) as Record<string, unknown>;
     setMode(polled.task_type as Mode);
     setFields((f) => ({
       ...f,
@@ -547,7 +651,18 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       output_format: req.output_format ? String(req.output_format) : f.output_format,
       seed: req.seed != null ? String(req.seed) : "",
       seconds: req.seconds != null ? String(req.seconds) : f.seconds,
+      voice: extra.voice ? String(extra.voice) : "",
+      language: extra.language ? String(extra.language) : "",
     }));
+    const rawEmotion = extra.emotion;
+    const nextEmotions: Record<string, number> = {};
+    if (rawEmotion && typeof rawEmotion === "object" && !Array.isArray(rawEmotion)) {
+      for (const [key, value] of Object.entries(rawEmotion as Record<string, unknown>)) {
+        if (typeof value === "number") nextEmotions[key] = value;
+      }
+    }
+    setEmotions(nextEmotions);
+    setEmotionAlpha(extra.emotion_alpha != null ? String(extra.emotion_alpha) : "");
     toast.push("info", "已载入上次参数", "调整后可直接再次提交");
   };
 
@@ -648,7 +763,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
             <div className="flex flex-wrap items-center gap-2 border-b border-white/[0.07] px-3 py-2">
               <span className="eyebrow flex items-center gap-1.5">
                 <IconSpark size={12} className="text-amber-400" />
-                {isAudio ? "音乐描述" : "提示词"}
+                {isTts ? "朗读文本" : isAudio ? "音乐描述" : "提示词"}
               </span>
               <div className="ml-auto flex items-center gap-1.5 text-2xs text-fg-500">
                 <span className="font-mono">{promptLen}</span>
@@ -661,11 +776,11 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
                 value={fields.prompt ?? ""}
                 onChange={(e) => set("prompt", e.target.value)}
                 placeholder={activeDef.hint}
-                aria-label={isAudio ? "音乐描述" : "提示词"}
+                aria-label={isTts ? "朗读文本" : isAudio ? "音乐描述" : "提示词"}
               />
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <span className="text-2xs text-fg-600">预设</span>
-                {PRESETS[mode].map((p) => (
+                {(isTts ? TTS_PRESETS : PRESETS[mode]).map((p) => (
                   <button
                     key={p.label}
                     className="rounded-lg border border-white/[0.08] bg-white/[0.02] px-2 py-1 text-2xs text-fg-400 transition-colors hover:border-white/20 hover:text-fg-100"
@@ -1012,16 +1127,143 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
                       </div>
                     </div>
                   )}
-                  <div className="sm:col-span-2">
-                    <div className="label">歌词（可选，支持 [Verse] 等段落标签）</div>
-                    <textarea
-                      className="field min-h-[88px] resize-y"
-                      value={fields.lyrics ?? ""}
-                      onChange={(e) => set("lyrics", e.target.value)}
-                      placeholder="[Verse] ..."
-                      aria-label="歌词"
-                    />
-                  </div>
+                  {acceptsVoice && (
+                    <div className={acceptsLanguage ? "" : "sm:col-span-2"}>
+                      <div className="label">音色</div>
+                      {voiceOptions.length ? (
+                        <select
+                          className="field"
+                          value={fields.voice ?? ""}
+                          onChange={(e) => set("voice", e.target.value)}
+                          aria-label="音色"
+                        >
+                          <option value="">默认（模板音色）</option>
+                          {voiceOptions.map((v) => (
+                            <option key={v} value={v}>
+                              {voiceLabel(v)}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="field-mono"
+                          value={fields.voice ?? ""}
+                          onChange={(e) => set("voice", e.target.value)}
+                          placeholder="voices_examples/...wav"
+                          aria-label="音色"
+                        />
+                      )}
+                    </div>
+                  )}
+                  {acceptsLanguage && (
+                    <div>
+                      <div className="label">语种</div>
+                      {languageOptions.length ? (
+                        <select
+                          className="field"
+                          value={fields.language ?? ""}
+                          onChange={(e) => set("language", e.target.value)}
+                          aria-label="语种"
+                        >
+                          <option value="">默认（模板语种）</option>
+                          {languageOptions.map((lang) => (
+                            <option key={lang} value={lang}>
+                              {lang}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="field-mono"
+                          value={fields.language ?? ""}
+                          onChange={(e) => set("language", e.target.value)}
+                          placeholder="English / Chinese …"
+                          aria-label="语种"
+                        />
+                      )}
+                    </div>
+                  )}
+                  {acceptsEmotion && emotionKeys.length > 0 && (
+                    <div className="sm:col-span-2 rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                      <div className="mb-2 flex items-center gap-2">
+                        <span className="label mb-0">情绪向量</span>
+                        <span className="text-2xs text-fg-600">0–1.2 · 默认全 0（中性）</span>
+                        <button
+                          className="btn btn-ghost ml-auto h-6 px-1.5 text-2xs"
+                          onClick={() => setEmotions(Object.fromEntries(emotionKeys.map((key) => [key, 0])))}
+                          type="button"
+                        >
+                          清零
+                        </button>
+                      </div>
+                      <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+                        {emotionKeys.map((key) => (
+                          <label key={key} className="flex items-center gap-2">
+                            <span className="w-14 shrink-0 text-2xs text-fg-400">{emotionLabel(key)}</span>
+                            <input
+                              type="range"
+                              className="h-1 flex-1 cursor-pointer appearance-none rounded-full bg-white/[0.08] accent-amber-400"
+                              min={0}
+                              max={1.2}
+                              step={0.05}
+                              value={emotions[key] ?? 0}
+                              onChange={(e) =>
+                                setEmotions((prev) => ({ ...prev, [key]: Number(e.target.value) }))
+                              }
+                              aria-label={emotionLabel(key)}
+                            />
+                            <span className="w-8 shrink-0 text-right font-mono text-2xs text-fg-300">
+                              {(emotions[key] ?? 0).toFixed(2)}
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {acceptsEmotionAlpha && (
+                    <div className="sm:col-span-2">
+                      <div className="label">
+                        情绪强度
+                        <button
+                          className="btn btn-ghost ml-2 h-5 px-1 text-2xs"
+                          onClick={() => setEmotionAlpha("")}
+                          type="button"
+                        >
+                          默认
+                        </button>
+                        <span className="ml-auto font-mono text-fg-300">
+                          {emotionAlpha === "" ? "默认 0.70" : Number(emotionAlpha).toFixed(2)}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/[0.08] accent-amber-400"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={emotionAlpha === "" ? 0.7 : Number(emotionAlpha)}
+                        onChange={(e) => setEmotionAlpha(e.target.value)}
+                        aria-label="情绪强度"
+                      />
+                      <div className="mt-1 flex items-center justify-between text-2xs text-fg-600">
+                        <span>0</span>
+                        <span>不调整时沿用模板值</span>
+                        <span>1</span>
+                      </div>
+                    </div>
+                  )}
+                  {!isTts && (
+                    <div className="sm:col-span-2">
+                      <div className="label">歌词（可选，支持 [Verse] 等段落标签）</div>
+                      <textarea
+                        className="field min-h-[88px] resize-y"
+                        value={fields.lyrics ?? ""}
+                        onChange={(e) => set("lyrics", e.target.value)}
+                        placeholder="[Verse] ..."
+                        aria-label="歌词"
+                      />
+                    </div>
+                  )}
                   <div>
                     <div className="label">seed（可空）</div>
                     <input

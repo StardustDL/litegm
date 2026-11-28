@@ -24,7 +24,8 @@ OpenAI SDK / curl  ──►  litegm 网关  ──►  ComfyUI 后端（一台�
 | 图生图 / 编辑 | `POST /v1/images/edits` | multipart，多图输入，`<image1>`/`<image2>` 指代 |
 | 统一图像入口 | `POST /v1/images` | 同一别名按是否带图自动路由到生成或编辑 |
 | 视频生成 | `POST /v1/videos` → `GET /v1/videos/{id}` → `/content` | OpenAI 原生异步协议；文生/图生/参考生视频 |
-| 音频生成 | `POST /v1/audio/generations` → `GET /v1/audio/{id}` → `/content` | 自定义异步扩展：音乐描述 + 歌词 |
+| 语音合成 | `POST /v1/audio/speech` | OpenAI 兼容同步 TTS：返回 mp3（或 opus/aac/flac/wav/pcm），支持音色、语种、情绪扩展 |
+| 音频生成 / 语音合成 | `POST /v1/audio/generations` → `GET /v1/audio/{id}` → `/content` | 自定义异步扩展：音乐描述 + 歌词，或 TTS 文本（可指定音色/语种/情绪） |
 | 模型清单 | `GET /v1/models` | 返回别名与能力（是否可带图、是否任务族等） |
 | 签名下载 | `GET /v1/files/{id}` | `response_format=url` 时返回带过期时间的链接 |
 | 接入文档（agent） | `GET /llms.txt` | 由当前配置动态生成：别名、约束、示例、异步协议、错误码 |
@@ -186,7 +187,8 @@ docker compose up -d --build
 `pixi run check` 校验，再在系统面板"热载配置"。
 
 仓库自带的示例配置包含文生图（Qwen Image 2.1 turbo/base、MOSS）、图像编辑、MiniMax H3
-视频（t2v/i2v/r2v）与 Music3 音频。别名与能力请以 `GET /v1/models` 与你的配置为准。
+视频（t2v/i2v/r2v）、Music3 音频与 IndexTTS-2.5 语音合成。别名与能力请以
+`GET /v1/models` 与你的配置为准。
 
 示例配置只描述"模型与 workflow 的接线方式"，并不绑定某一台服务器：`backends[]` 默认指向
 本机 ComfyUI（`http://127.0.0.1:8188`），把 `base_url` 改成你自己的实例地址即可；workflow

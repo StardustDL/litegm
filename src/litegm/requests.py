@@ -267,7 +267,13 @@ def validate_request(
     out.update({"width": width, "height": height})
     seed = req.seed
     if seed is None:
-        seed = random.randrange(0, 2**62)
+        seed = random.randrange(0, constraints.seed_max + 1)
+    else:
+        seed = int(seed)
+        if seed < 0 or seed > constraints.seed_max:
+            raise ValidationError(
+                f"seed must be between 0 and {constraints.seed_max}", param="seed"
+            )
     out["seed"] = int(seed)
     out["n"] = req.n
     # Map the OpenAI ``quality`` value onto concrete workflow parameters.

@@ -63,6 +63,7 @@ def test_llms_txt_mentions_protocols_and_errors(llms):
         "/v1/images/edits",
         "/v1/videos",
         "/v1/audio/generations",
+        "/v1/audio/speech",
         "/v1/tasks/{id}",
         "X-Litegm-Task-Id",
         "invalid_api_key",
@@ -70,6 +71,14 @@ def test_llms_txt_mentions_protocols_and_errors(llms):
         "from openai import OpenAI",
     ):
         assert needle in llms, needle
+
+
+def test_llms_txt_documents_tts_extra_config(config, llms):
+    assert "extra_body" in llms
+    assert "emotion_keys" in llms
+    variant = config.variant("audio.generate", "index-tts-2.5")
+    for key in variant.inject_object["emotion"].keys:
+        assert key in llms, key
 
 
 def test_llms_txt_defaults_to_configured_base_url(config):
@@ -128,6 +137,7 @@ def test_openapi_extras_documents_key_endpoints(config):
         "/v1/images/edits",
         "/v1/videos",
         "/v1/audio/generations",
+        "/v1/audio/speech",
         "/v1/models",
         "/v1/tasks/{task_id}",
     ):

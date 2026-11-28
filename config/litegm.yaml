@@ -456,6 +456,7 @@ tasks:
   # ----------------------------------------------------------------------- audio
   # 自定义扩展（OpenAI 无稳定音频生成接口），采用与视频一致的异步任务协议：
   # POST /v1/audio/generations → GET /v1/audio/{id} → GET /v1/audio/{id}/content
+  # 音乐生成与语音合成（TTS）共用该任务类型，由模型别名区分。
   audio.generate:
     models:
       - alias: minimax-music3
@@ -487,3 +488,49 @@ tasks:
           duration_max: 300.0
           duration_default: 30.0
           duration_step: 1.0
+
+      # ---- IndexTTS-2.5 语音合成（文本转语音，走同一音频任务协议） ----
+      # input 为要朗读的文本；可选 voice 覆盖参考音色（后端 voice_name 原值），
+      # language 覆盖语种；emotion 按名称覆盖情绪向量（0–1.2）。
+      # 不传时沿用模板里的默认音色、English 语种与中性情绪。
+      - alias: index-tts-2.5
+        backend: gpu-1
+        template: config/workflows/index-tts-2.5.json
+        inject:
+          prompt:          { node: "65", path: inputs.value }
+          voice:           { node: "51", path: inputs.voice_name }
+          reference_text:  { node: "51", path: inputs.reference_text }
+          language:        { node: "123", path: inputs.language }
+          emotion_alpha:   { node: "123", path: inputs.emotion_alpha }
+          duration_factor: { node: "123", path: inputs.duration_factor }
+          seed:            { node: "47", path: inputs.seed }
+        inject_object:
+          emotion:
+            node: "125"
+            path: inputs
+            keys: [Happy, Angry, Sad, Surprised, Afraid, Disgusted, Calm, Melancholic]
+        voices:
+          - voices_examples/higgs_audio/belinda.wav
+          - voices_examples/higgs_audio/broom_salesman.wav
+          - voices_examples/higgs_audio/chadwick.wav
+          - voices_examples/Clint_Eastwood CC3 (enhanced2).wav
+          - voices_examples/David_Attenborough CC3.wav
+          - voices_examples/higgs_audio/en_man.wav
+          - voices_examples/higgs_audio/en_woman.wav
+          - voices_examples/female/female_01.wav
+          - voices_examples/female/female_02.wav
+          - voices_examples/higgs_audio/mabel.wav
+          - voices_examples/male/male_01.wav
+          - voices_examples/male/male_02.wav
+          - voices_examples/Morgan_Freeman CC3.wav
+          - voices_examples/Sophie_Anderson CC3.wav
+          - voices_examples/higgs_audio/vex.wav
+          - voices_examples/higgs_audio/zh_man_sichuan.wav
+        languages: [English, Chinese, Japanese, Spanish, Arabic]
+        constraints:
+          size_policy: auto
+          n_max: 1
+          # IndexTTS 的 seed 输入只接受 32 位，限制网关生成的随机种子范围
+          seed_max: 4294967295
+          output_formats: [flac]
+          backgrounds: [opaque, auto]

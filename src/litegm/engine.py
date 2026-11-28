@@ -38,6 +38,7 @@ from .storage import ArtifactStore, guess_mime, inspect_image
 from .store import Task, TaskStore
 from .workflow import (
     compile_workflow,
+    extra_inject_values,
     load_image_node_ids,
     nodes_missing_inputs,
     validate_against_backend,
@@ -269,6 +270,9 @@ class Engine:
         if "seconds" in normalized:
             base_values["seconds"] = normalized["seconds"]
             base_values["duration"] = normalized["seconds"]
+        # Model-specific request extras (music lyrics, TTS voice/language/…)
+        # reach their inject points only when the variant declares them.
+        base_values.update(extra_inject_values(variant, req.extra))
 
         object_info = await self._object_info(client)
         skip: set[str] = set()
