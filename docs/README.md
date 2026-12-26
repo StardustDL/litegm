@@ -14,6 +14,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [接入新 workflow 的 SOP](workflow-onboarding-sop.md) | 图片/视频/音乐 workflow 的导出 API JSON、节点分析、注入映射、运行时输入、真实后端验证与交付检查表 |
 | [开发者指南](development.md) | 工具链、项目结构、服务端与前端模块索引、测试与脚本、扩展指南、提交约定 |
 | [设计方案](design.md) | 架构与关键机制的设计依据（含 OpenAI 协议调研与风险对策） |
 | [v4 设计简报](v4-ui-redesign-brief.md) | 管理台改版的设计语言、信息架构与交互要求 |

@@ -196,6 +196,10 @@ litegm/
 
 ## 7. 扩展指南
 
+接入新 workflow 的完整流程（前端导出 API JSON、节点清单与注入映射、图片/视频/音乐配置差异、
+运行时输入扩展、临时网关实测、管理台与文档交付）见
+[接入新 workflow 的 SOP](workflow-onboarding-sop.md)。下面是速查。
+
 ### 7.1 新增一个生成模型（不改代码）
 
 1. 把 ComfyUI 导出的 API 格式 workflow 放入 `.config/workflows/`（若同时要发布示例，再放一份

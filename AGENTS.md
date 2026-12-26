@@ -23,6 +23,7 @@ React 管理台）。**所有与具体 ComfyUI 服务器相关的东西（地址
 | 任务 | 先读 |
 |---|---|
 | 改配置/加模型 | `.config/litegm.yaml`（真实）与 `config/litegm.yaml`（示例）、`docs/api.md`、`src/litegm/config.py` |
+| 接入新 workflow（图片/视频/音乐） | [docs/workflow-onboarding-sop.md](docs/workflow-onboarding-sop.md)（导出 API JSON、节点注入、运行时输入、实测与交付检查表） |
 | 改协议/接口 | `src/litegm/api.py`、`video.py`、`audio.py`、`requests.py`、`errors.py`、`docs/api.md`、`docs_discovery.py` |
 | 改 agent 接入文档 | `src/litegm/docs_discovery.py`（`/llms.txt`、`/openapi.json` 增强、Swagger 页面）、`docs/api.md`、`docs/usage.md` §5.1 |
 | 改执行流程 | `src/litegm/engine.py`、`workflow.py`、`comfy.py`、`docs/design.md` |

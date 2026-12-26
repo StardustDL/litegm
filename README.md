@@ -206,6 +206,7 @@ ComfyUI 上实际安装的权重一致，不一致时改模板或改用你自己
 - [使用说明](docs/usage.md) — 配置、启动、API 调用示例、运维功能、Docker
 - [API 参考](docs/api.md) — 端点、字段、错误码
 - [设计方案](docs/design.md) — 架构与关键机制的设计依据
+- [接入新 workflow 的 SOP](docs/workflow-onboarding-sop.md) — 图片/视频/音乐 workflow 接入、注入、实测与交付清单
 - [开发者指南](docs/development.md) — 项目结构、模块索引、扩展指南
 - [变更记录](docs/changelog/README.md) — 各里程碑实现与验证记录
 
