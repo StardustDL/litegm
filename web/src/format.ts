@@ -68,7 +68,11 @@ export function artifactThumbUrl(a: Artifact, size = 384): string {
 }
 
 export function artifactPrimaryUrl(a: Artifact): string {
-  return a.signed_url || a.url;
+  // Prefer the stable same-origin admin route for in-console previews and
+  // downloads. `signed_url` is re-issued with a new expiry/signature on every
+  // task-detail fetch; assigning that changing URL to <audio>/<video> reloads
+  // the media element and resets playback to 0 whenever the task view refreshes.
+  return a.url || a.signed_url;
 }
 
 export function isMediaArtifact(a: Artifact): boolean {

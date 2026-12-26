@@ -12,7 +12,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Artifact } from "./api";
-import { fmtBytes, fmtSize } from "./format";
+import { artifactPrimaryUrl, fmtBytes, fmtSize } from "./format";
 import {
   IconAlert,
   IconCheck,
@@ -484,7 +484,7 @@ export function Lightbox({
   }, [index, artifacts.length, onClose, onIndex]);
 
   if (!a) return null;
-  const src = a.signed_url || a.url;
+  const src = artifactPrimaryUrl(a);
 
   return createPortal(
     <div className="fixed inset-0 z-[115] flex flex-col bg-ink-950/95 backdrop-blur-md">

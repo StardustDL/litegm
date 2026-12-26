@@ -391,6 +391,13 @@ pixi run check     # 读 .config/litegm.yaml，逐个变体对照真实 /object_
    `no_proxy`）。若临时进程长时间轮询后失联，先查 ComfyUI `/history`：GPU 任务可能仍在后端
    成功完成，换一个全新临时网关进程（必要时重启临时网关）重跑即可；这是测试环境连接问题，
    不要误判为 workflow 失败，也不要因此杀掉用户的 ComfyUI 任务。
+10. **带音频/视频的模型还要检查播放稳定性**：管理台任务详情会因活动任务轮询或其他任务的 SSE
+    `task` 事件重新拉取详情；后端每次响应都会为重签的 `signed_url` 生成新的
+    `expires`/`sig`。控制台里的 `<audio>`/`<video>` 必须绑定稳定的同源原始文件地址
+    （`artifactPrimaryUrl()` 现在优先 `/admin/api/artifacts/<id>/raw`），不能绑定每次变化的
+    `signed_url`，否则 React 更新 `src` 会让浏览器重新加载媒体并跳回 `0:00`。回归时在播放同时
+    触发 SSE/任务详情刷新，断言 `currentTime` 单调增长、`src` 不变且没有新的媒体请求；
+    详见 [v4.9.1](changelog/v4.9.1-audio-preview-playback.md)。
 
 ### 7.5 前端与质量门禁
 
@@ -442,6 +449,7 @@ git diff --check
 | Cover/LoadAudio 校验失败或忽略上传 | 只把文件名写进 static，没有运行时上传；或校验检查了动态节点 | 用 `audio_input` + multipart；上传后写入返回名；check/engine 跳过该运行时节点自身 |
 | 上传成功但后端找不到文件 | 文件名冲突/路径带子目录/后端 upload 未用返回值 | 任务前缀命名，使用 upload 返回的 name/subfolder 原样接线 |
 | 临时网关跑长任务后 `backend_unavailable`/socket 错误 | 本机代理/ephemeral port/临时进程连接问题 | 设置 NO_PROXY；查后端 history；换新临时网关重试，不影响用户 :8080 |
+| 音频/视频播放几秒后跳回开头 | 播放器绑定每次详情响应都会重签的 `signed_url`；SSE 刷新导致 `src` 变化、媒体元素重载 | 控制台预览统一用稳定 `/admin/api/artifacts/<id>/raw`（`artifactPrimaryUrl`），Lightbox 共用；播放中触发 SSE 刷新回归 `currentTime` 与 `src` |
 | 热载后新代码不生效 | 热载只换 tasks/routing/backends，不重载 Python/前端 | 重启网关/更新容器；UI-only 需重新构建产物，生产不自动加载开发机 dist |
 | 中文/类型检查异常 | 编码被 PowerShell 截断 | 用编辑工具写 UTF-8，运行 `fix_utf8.py`，重新 tsc/build |
 
