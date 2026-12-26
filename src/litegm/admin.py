@@ -592,12 +592,22 @@ async def retry_task(request: Request, task_id: str) -> dict[str, Any]:
         output_compression=task.request.get("output_compression"),
         response_format=task.request.get("response_format"),
         seed=task.request.get("seed"),
+        seconds=task.request.get("seconds"),
+        extra=dict(task.request.get("extra") or {}),
     )
-    # Retries re-upload the original input images when the task was an edit.
-    images = state.tasks.get_task_inputs(task_id)
-    if images:
-        req.images = [data for _, data in images]
-        req.image_names = [name for name, _ in images]
+    # Retries re-upload the original runtime inputs (images for edits/frames,
+    # reference audio for cover workflows) from the task's stored uploads.
+    for item in state.tasks.list_input_images(task_id):
+        try:
+            data = Path(item["path"]).read_bytes()
+        except OSError:
+            continue
+        if item.get("role") == "audio":
+            req.audio = data
+            req.audio_name = item["filename"]
+        else:
+            req.images.append(data)
+            req.image_names.append(item["filename"])
     new_task = await state.engine.submit(req)
     runner = asyncio.create_task(state.engine.run(new_task, req))
     state.running[new_task.id] = runner

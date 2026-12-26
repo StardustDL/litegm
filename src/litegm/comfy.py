@@ -362,13 +362,21 @@ class ComfyClient:
                 f"failed to download {file.filename}: {exc}", code="download_failed"
             ) from exc
 
-    async def upload_image(self, path: str | os.PathLike[str], *, name: str | None = None) -> str:
+    async def upload_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        field: str = "image",
+        name: str | None = None,
+        default_mime: str = "application/octet-stream",
+    ) -> str:
+        """Upload one runtime input file; returns the name accepted by Load* nodes."""
         p = os.fspath(path)
         filename = name or os.path.basename(p)
-        mime = mimetypes.guess_type(filename)[0] or "image/png"
+        mime = mimetypes.guess_type(filename)[0] or default_mime
         with open(p, "rb") as fh:
             content = fh.read()
-        files = {"image": (filename, content, mime)}
+        files = {field: (filename, content, mime)}
         data = {"overwrite": "true", "type": "input"}
         try:
             r = await self._client.post("/upload/image", files=files, data=data, timeout=120.0)
@@ -381,3 +389,11 @@ class ComfyClient:
         name_out = res.get("name") or filename
         sub = res.get("subfolder") or ""
         return f"{sub}/{name_out}" if sub else name_out
+
+    async def upload_image(self, path: str | os.PathLike[str], *, name: str | None = None) -> str:
+        return await self.upload_file(path, field="image", name=name, default_mime="image/png")
+
+    async def upload_audio(self, path: str | os.PathLike[str], *, name: str | None = None) -> str:
+        # ComfyUI's generic input upload accepts audio files as well; LoadAudio
+        # then lists the stored name in its combo.
+        return await self.upload_file(path, field="image", name=name, default_mime="audio/flac")

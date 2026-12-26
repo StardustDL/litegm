@@ -67,6 +67,7 @@ def _check(cfg) -> int:
 
     from .backends import BackendRegistry
     from .workflow import (
+        audio_input_node_ids,
         compile_workflow,
         load_image_node_ids,
         validate_against_backend,
@@ -90,6 +91,9 @@ def _check(cfg) -> int:
                     # Image slots and their batch feeder hold runtime upload names;
                     # their own inputs are skipped, but link targets are still checked.
                     skip = load_image_node_ids(m, 3)
+                    # Audio inputs are uploaded per request; the template's
+                    # LoadAudio placeholder is replaced before submission.
+                    skip |= audio_input_node_ids(m)
                     if m.image_slots and m.image_slots.batch and m.image_slots.batch.node:
                         skip.add(m.image_slots.batch.node)
                     if m.image_slots and m.image_slots.target.node:

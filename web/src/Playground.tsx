@@ -60,7 +60,7 @@ const MODES: ModeDef[] = [
   { id: "image.generate", label: "文生图", short: "T2I", hint: "由提示词直接生成图片，可选尺寸、数量与输出格式。", icon: IconImage },
   { id: "image.edit", label: "图生图", short: "I2I", hint: "上传编辑目标与参考图，按提示词改写画面。", icon: IconEdit },
   { id: "video.generate", label: "视频", short: "VIDEO", hint: "文生视频 / 图生视频 / 参考生视频，时长受模型约束。", icon: IconVideo },
-  { id: "audio.generate", label: "音频", short: "AUDIO", hint: "音乐生成，或文本转语音（可指定音色与语种）。", icon: IconAudio },
+  { id: "audio.generate", label: "音频", short: "AUDIO", hint: "音乐生成、参考音频改编（Cover），或文本转语音（可指定音色与语种）。", icon: IconAudio },
 ];
 
 type RefFile = {
@@ -300,6 +300,7 @@ async function submitAudio(
   fields: Record<string, string>,
   emotion: Record<string, number> = {},
   emotionAlpha = "",
+  audioFile: File | null = null,
 ): Promise<{ id: string }> {
   const body: Record<string, unknown> = {
     model: fields.model,
@@ -313,11 +314,28 @@ async function submitAudio(
   if (emotionAlpha !== "") body.emotion_alpha = Number(emotionAlpha);
   if (fields.seconds) body.seconds = Number(fields.seconds);
   if (fields.seed) body.seed = Number(fields.seed);
-  const res = await fetch("/v1/audio/generations", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  if (audioFile) {
+    // Reference-audio models (covers) take the file as multipart `audio`
+    // alongside the same fields; TTS-only extras are not used by those models.
+    const form = new FormData();
+    for (const [k, v] of Object.entries(body)) {
+      if (v === undefined || v === null || typeof v === "object") continue;
+      form.append(k, String(v));
+    }
+    form.append("audio", audioFile, audioFile.name);
+    res = await fetch("/v1/audio/generations", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    });
+  } else {
+    res = await fetch("/v1/audio/generations", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  }
   if (!res.ok) throw new Error(await readError(res));
   const data = await res.json().catch(() => ({}));
   const id = data.id ?? data.task_id;
@@ -348,6 +366,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
     inputMode: "text",
   });
   const [files, setFiles] = useState<RefFile[]>([]);
+  const [audioFile, setAudioFile] = useState<File | null>(null);
   const [emotions, setEmotions] = useState<Record<string, number>>({});
   const [emotionAlpha, setEmotionAlpha] = useState("");
   const [dragIndex, setDragIndex] = useState<number | null>(null);
@@ -357,6 +376,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const [taskId, setTaskId] = useState<string | null>(null);
   const [polled, setPolled] = useState<TaskDetail | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const audioInput = useRef<HTMLInputElement>(null);
   const alive = useRef(true);
   const submittedRef = useRef(onSubmitted);
   useEffect(() => {
@@ -411,7 +431,10 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const acceptsLanguage = isAudio && Boolean(selectedModel?.capabilities?.accepts_language);
   const acceptsEmotion = isAudio && Boolean(selectedModel?.capabilities?.accepts_emotion);
   const acceptsEmotionAlpha = isAudio && Boolean(selectedModel?.capabilities?.accepts_emotion_alpha);
+  const acceptsAudioInput = isAudio && Boolean(selectedModel?.capabilities?.accepts_audio_input);
+  const audioInputRequired = isAudio && Boolean(selectedModel?.capabilities?.audio_input_required);
   const isTts = isAudio && (acceptsVoice || acceptsLanguage || acceptsEmotion);
+  const audioPreview = useMemo(() => (audioFile ? URL.createObjectURL(audioFile) : null), [audioFile]);
   const voiceOptions = useMemo(
     () => stringList(selectedModel?.capabilities?.voices),
     [selectedModel],
@@ -433,6 +456,10 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
           ? Math.max(1, Number(selectedModel?.capabilities?.max_images) || 8)
           : 1
         : 0;
+
+  useEffect(() => () => {
+    if (audioPreview) URL.revokeObjectURL(audioPreview);
+  }, [audioPreview]);
 
   // Keep the selected model valid for the current mode.
   useEffect(() => {
@@ -468,6 +495,11 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       setEmotionAlpha((prev) => (prev ? "" : prev));
     }
   }, [acceptsEmotion, acceptsEmotionAlpha]);
+
+  // A reference audio only applies to models that declare an audio input.
+  useEffect(() => {
+    if (!acceptsAudioInput) setAudioFile(null);
+  }, [acceptsAudioInput]);
 
   // Clamp n / format / duration to the selected model's real constraints.
   useEffect(() => {
@@ -584,6 +616,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
   const clearAll = () => {
     files.forEach((f) => URL.revokeObjectURL(f.url));
     setFiles([]);
+    setAudioFile(null);
     setFields((f) => ({ ...f, prompt: "", lyrics: "", voice: "", language: "", seed: "" }));
     setEmotions({});
     setEmotionAlpha("");
@@ -610,6 +643,10 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       setError(fields.inputMode === "reference" ? "参考生视频需要至少一张参考图" : "图生视频需要首帧图");
       return;
     }
+    if (audioInputRequired && !audioFile) {
+      setError("参考音频改编需要上传参考音频（FLAC / WAV / MP3 等）");
+      return;
+    }
     setSubmitting(true);
     setTaskId(null);
     setPolled(null);
@@ -624,7 +661,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
       } else if (isVideo) {
         res = await submitVideo(apiKey, { ...fields, model: selectedModel.id }, ordered);
       } else {
-        res = await submitAudio(apiKey, { ...fields, model: selectedModel.id }, emotions, emotionAlpha);
+        res = await submitAudio(apiKey, { ...fields, model: selectedModel.id }, emotions, emotionAlpha, audioFile);
       }
       setTaskId(res.id);
       toast.push("success", "任务已提交", `${selectedModel.id} · ${shortId(res.id)}`);
@@ -737,6 +774,7 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
                     onClick={() => {
                       setMode(m.id);
                       setFiles([]);
+                      setAudioFile(null);
                       setTaskId(null);
                       setPolled(null);
                       setError(null);
@@ -1277,6 +1315,74 @@ export default function Playground({ apiKey, onOpenTask, onSubmitted }: Props) {
               )}
             </div>
           </div>
+
+          {/* reference audio tray (cover models) */}
+          {acceptsAudioInput && (
+            <div className="surface overflow-hidden">
+              <div className="flex items-center gap-2 border-b border-white/[0.07] px-3 py-2">
+                <span className="eyebrow flex items-center gap-1.5">
+                  <IconAudio size={12} className="text-jade-300" />
+                  参考音频
+                </span>
+                <span className="text-2xs text-fg-500">
+                  {audioInputRequired ? "必填 · 提取旋律后重新编曲" : "可选 · 提取旋律后重新编曲"}
+                </span>
+                <span className="ml-auto font-mono text-2xs text-fg-500">{audioFile ? "1/1" : "0/1"}</span>
+                <button className="btn btn-secondary h-7 px-2 text-2xs" type="button" onClick={() => audioInput.current?.click()}>
+                  <IconUpload size={12} />
+                  {audioFile ? "更换" : "选择"}
+                </button>
+                <input
+                  ref={audioInput}
+                  type="file"
+                  accept="audio/*,.flac,.wav,.mp3,.ogg,.opus,.m4a,.aac"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) setAudioFile(f);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+              <div className="p-3">
+                {audioFile && audioPreview ? (
+                  <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-3">
+                    <div className="flex items-center gap-2">
+                      <IconAudio size={13} className="shrink-0 text-jade-300" />
+                      <span className="truncate font-mono text-2xs text-fg-300" title={audioFile.name}>{audioFile.name}</span>
+                      <span className="ml-auto shrink-0 font-mono text-2xs text-fg-600">
+                        {(audioFile.size / (1024 * 1024)).toFixed(2)} MB
+                      </span>
+                      <button
+                        className="grid h-5 w-5 shrink-0 place-items-center rounded border border-white/10 text-fg-500 hover:text-fg-200"
+                        type="button"
+                        onClick={() => setAudioFile(null)}
+                        aria-label="移除参考音频"
+                      >
+                        <IconClose size={11} />
+                      </button>
+                    </div>
+                    <audio controls src={audioPreview} preload="metadata" className="mt-2 w-full" />
+                    <p className="mt-2 text-2xs leading-relaxed text-fg-600">
+                      SheetSage2 只从参考音频提取旋律；Caption 描述新的歌手与编曲，Lyrics 写新歌词（不会转录原歌词，也不能克隆原歌声）。
+                    </p>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="flex w-full flex-col items-center gap-2 rounded-xl border border-dashed border-white/10 bg-white/[0.015] px-4 py-6 text-center transition-colors hover:border-white/25"
+                    onClick={() => audioInput.current?.click()}
+                  >
+                    <span className="grid h-10 w-10 place-items-center rounded-xl border border-white/10 bg-ink-850 text-fg-500">
+                      <IconUpload size={18} />
+                    </span>
+                    <span className="text-xs text-fg-300">点击选择参考音频（FLAC / WAV / MP3 等）</span>
+                    <span className="text-2xs text-fg-600">上限 100MB · 仅参考旋律，不克隆歌手音色</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* reference tray */}
           {needsImages && (

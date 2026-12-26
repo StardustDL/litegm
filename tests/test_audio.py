@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 
 from litegm.audio import (
@@ -12,13 +15,24 @@ from litegm.audio import (
     _resolve_audio_model,
     _resolve_speech_model,
 )
+from litegm.errors import UnsupportedParameterError, ValidationError
 from litegm.requests import GenerationRequest, resolve_duration, validate_request
-from litegm.workflow import extra_inject_values, inject_values
+from litegm.workflow import (
+    audio_input_node_ids,
+    compile_workflow,
+    extra_inject_values,
+    inject_values,
+    wire_audio,
+)
+
+ACE_ALIASES = ("ace-music-flash", "ace-music-flash-yue2", "ace-music-flash-cover")
 
 
 def test_audio_alias_configured(config):
     assert [m.alias for m in config.task("audio.generate").models] == [
-        "minimax-music3", "index-tts-2.5",
+        "minimax-music3",
+        *ACE_ALIASES,
+        "index-tts-2.5",
     ]
 
 
@@ -148,3 +162,146 @@ def test_audio_status_mapping():
     assert AUDIO_STATUS["succeeded"] == "completed"
     assert AUDIO_STATUS["running"] == "in_progress"
     assert AUDIO_STATUS["failed"] == "failed"
+
+
+@pytest.mark.parametrize("alias", ACE_ALIASES)
+def test_ace_music_flash_values_land_on_template_nodes(config, alias):
+    variant = config.variant("audio.generate", alias)
+    wf = compile_workflow(config, variant, {
+        "prompt": "warm indie-folk, 104 BPM",
+        "lyrics": "[Verse]\nMorning ferry hums against the pier",
+        "seconds": 12.0,
+        "seed": 123456,
+        "prefix": "litegm/task123",
+    }).workflow
+    assert wf["2"]["inputs"]["value"] == "warm indie-folk, 104 BPM"
+    assert wf["3"]["inputs"]["value"] == "[Verse]\nMorning ferry hums against the pier"
+    # The primitive feeds Generate ABC, Generate Music and the latent/encoder chain.
+    assert wf["4"]["inputs"]["value"] == 12.0
+    assert wf["5"]["inputs"]["seed"] == 123456
+    save_node = "13" if alias == "ace-music-flash" else "28"
+    assert wf[save_node]["inputs"]["filename_prefix"] == "litegm/task123"
+    assert wf[save_node]["inputs"]["format"] == ("mp3" if alias == "ace-music-flash" else "flac")
+    if alias != "ace-music-flash":
+        # The sample stage must follow the request seed, not the template's old 42.
+        assert wf["21"]["inputs"]["seed"] == ["5", 0]
+
+
+def test_ace_constraints_match_workflow_outputs(config):
+    for alias in ACE_ALIASES:
+        c = config.variant("audio.generate", alias).constraints
+        assert c.output_formats == (["mp3"] if alias == "ace-music-flash" else ["flac"])
+        assert (c.duration_min, c.duration_max, c.duration_default, c.duration_step) == (
+            1.0, 600.0, 60.0, 1.0,
+        )
+        assert c.n_max == 1
+
+
+def test_cover_audio_input_is_required_and_wired(config):
+    variant = config.variant("audio.generate", "ace-music-flash-cover")
+    assert variant.audio_input is not None
+    assert audio_input_node_ids(variant) == {"45"}
+    missing = GenerationRequest(task_type="audio.generate", model_alias=variant.alias,
+                                prompt="jazz ballad cover", seconds=12.0)
+    with pytest.raises(ValidationError) as exc:
+        validate_request(missing, variant, is_edit=False)
+    assert exc.value.param == "audio"
+
+    supplied = GenerationRequest(task_type="audio.generate", model_alias=variant.alias,
+                                 prompt="jazz ballad cover", seconds=12.0,
+                                 audio=b"fLaC-reference", audio_name="reference.flac")
+    out = validate_request(supplied, variant, is_edit=False)
+    assert out["seconds"] == 12.0
+    wf = compile_workflow(config, variant, {"prompt": "jazz ballad cover"}).workflow
+    wire_audio(wf, variant, "litegm_abc_audio_reference.flac")
+    assert wf["45"]["inputs"]["audio"] == "litegm_abc_audio_reference.flac"
+    # The uploaded name is runtime data; the node is skipped during schema validation.
+    assert "45" in audio_input_node_ids(variant)
+
+
+def test_non_cover_audio_models_reject_reference_audio(config):
+    for alias in ("minimax-music3", "ace-music-flash", "ace-music-flash-yue2", "index-tts-2.5"):
+        variant = config.variant("audio.generate", alias)
+        req = GenerationRequest(task_type="audio.generate", model_alias=alias,
+                                prompt="hello", seconds=12.0,
+                                audio=b"reference", audio_name="reference.flac")
+        with pytest.raises(UnsupportedParameterError) as exc:
+            validate_request(req, variant, is_edit=False)
+        assert exc.value.param == "audio"
+
+
+def test_audio_capabilities_advertise_reference_audio(config):
+    from litegm.api import list_models
+
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(config=config)))
+    models = asyncio.run(list_models(request))["data"]
+    caps = {m["id"]: m["capabilities"] for m in models}
+    cover = caps["ace-music-flash-cover"]
+    assert cover["accepts_audio_input"] is True
+    assert cover["audio_input_required"] is True
+    for alias in ("minimax-music3", "ace-music-flash", "ace-music-flash-yue2", "index-tts-2.5"):
+        assert caps[alias]["accepts_audio_input"] is False
+        assert caps[alias]["audio_input_required"] is False
+    assert caps["ace-music-flash"]["output_formats"] == ["mp3"]
+    assert caps["ace-music-flash-yue2"]["output_formats"] == ["flac"]
+
+
+def test_admin_retry_restores_audio_seconds_and_music_extras(store, workdir):
+    from litegm import admin
+
+    audio_bytes = b"fLaC-reference-audio"
+    path = workdir / "stored-cover-ref.flac"
+    path.write_bytes(audio_bytes)
+    created = store.create_task(
+        task_type="audio.generate",
+        model_alias="ace-music-flash-cover",
+        backend_id="gpu-1",
+        prompt="jazz ballad cover",
+        request={
+            "task_type": "audio.generate",
+            "model": "ace-music-flash-cover",
+            "prompt": "jazz ballad cover",
+            "n": 1,
+            "output_format": "flac",
+            "background": "opaque",
+            "seconds": 12.0,
+            "seed": 20261227,
+            "input_audio": {"name": "cover-ref.flac", "bytes": len(audio_bytes)},
+            "extra": {"lyrics": "[Verse]\nLeave one light on"},
+        },
+    )
+    store.add_input_image(
+        created.id, 0, "cover-ref.flac", str(path), len(audio_bytes),
+        mime_type="audio/flac", role="audio",
+    )
+
+    class FakeEngine:
+        def __init__(self):
+            self.submitted = None
+
+        async def submit(self, req):
+            self.submitted = req
+            return SimpleNamespace(id="task_retry")
+
+        async def run(self, task, req):
+            return None
+
+    state = SimpleNamespace(tasks=store, engine=FakeEngine(), running={})
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    original = admin._require_session
+    admin._require_session = lambda _request: None
+    try:
+        result = asyncio.run(admin.retry_task(request, created.id))
+    finally:
+        admin._require_session = original
+
+    assert result == {"ok": True, "task_id": "task_retry"}
+    req = state.engine.submitted
+    assert req is not None
+    assert req.audio == audio_bytes
+    assert req.audio_name == "cover-ref.flac"
+    assert req.images == []
+    assert req.extra == {"lyrics": "[Verse]\nLeave one light on"}
+    assert req.seconds == 12.0
+    assert req.seed == 20261227
+    assert req.model_alias == "ace-music-flash-cover"

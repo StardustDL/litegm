@@ -81,6 +81,16 @@ def test_llms_txt_documents_tts_extra_config(config, llms):
         assert key in llms, key
 
 
+def test_llms_txt_documents_reference_audio_capability(config, llms):
+    assert "accepts_audio_input" in llms
+    assert "audio_input_required" in llms
+    assert "multipart `audio` file" in llms
+    cover = config.variant("audio.generate", "ace-music-flash-cover")
+    assert cover.audio_input is not None
+    section = llms.split("### `ace-music-flash-cover`", 1)[1].split("### ", 1)[0]
+    assert "reference audio" in section
+
+
 def test_llms_txt_defaults_to_configured_base_url(config):
     text = docs_discovery.llms_txt(_state(config))
     assert config.server.public_base_url.rstrip("/") in text

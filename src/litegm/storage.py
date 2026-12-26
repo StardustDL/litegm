@@ -26,6 +26,10 @@ MIME_BY_EXT = {
     ".flac": "audio/flac",
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
 }
 
 BLACK_MEAN_THRESHOLD = 3.0

@@ -489,6 +489,85 @@ tasks:
           duration_default: 30.0
           duration_step: 1.0
 
+      # ---- ACE Music Flash v1：纯 ACE 快速出歌（MP3 V0，上限 600s） ----
+      # prompt→Caption（2）；lyrics→Lyrics（3，留空=纯音乐）；seconds→Maximum duration（4）；
+      # seed→SeedNode（5，同时驱动 Generate ABC / Generate Music / KSampler）；prefix→SaveAudioAdvanced（13）。
+      - alias: ace-music-flash
+        backend: gpu-1
+        template: config/workflows/audio_ace_music_flash.json
+        inject:
+          prompt:      { node: "2", path: inputs.value }
+          lyrics:      { node: "3", path: inputs.value }
+          seconds:     { node: "4", path: inputs.value }
+          seed:        { node: "5", path: inputs.seed }
+          prefix:      { node: "13", path: inputs.filename_prefix }
+        constraints:
+          size_policy: auto
+          size_step: 32
+          min_edge: 256
+          max_edge: 2048
+          default_size: 1024x1024
+          n_max: 1
+          output_formats: [mp3]
+          backgrounds: [opaque, auto]
+          duration_min: 1.0
+          duration_max: 600.0
+          duration_default: 60.0
+          duration_step: 1.0
+
+      # ---- ACE Music Flash + YuE2：ACE 写谱/生成音频码，YuE2 渲染成歌（FLAC，上限 600s） ----
+      # 注入点与纯 ACE 相同，保存节点为 28；模板已把 KSampler（21）的 seed 接到 SeedNode（5）。
+      - alias: ace-music-flash-yue2
+        backend: gpu-1
+        template: config/workflows/audio_ace_music_flash_yue2.json
+        inject:
+          prompt:      { node: "2", path: inputs.value }
+          lyrics:      { node: "3", path: inputs.value }
+          seconds:     { node: "4", path: inputs.value }
+          seed:        { node: "5", path: inputs.seed }
+          prefix:      { node: "28", path: inputs.filename_prefix }
+        constraints:
+          size_policy: auto
+          size_step: 32
+          min_edge: 256
+          max_edge: 2048
+          default_size: 1024x1024
+          n_max: 1
+          output_formats: [flac]
+          backgrounds: [opaque, auto]
+          duration_min: 1.0
+          duration_max: 600.0
+          duration_default: 60.0
+          duration_step: 1.0
+
+      # ---- ACE Music Flash + YuE2 Cover：多模态参考音频改编（FLAC，上限 600s） ----
+      # 通过 multipart 的 audio 字段上传参考音频（必填，≤100MB）：LoadAudio（45）读取后由
+      # SheetSage2 提取旋律；Caption 描述新的演唱/编曲，Lyrics 是新歌词（不是转写）。
+      - alias: ace-music-flash-cover
+        backend: gpu-1
+        template: config/workflows/audio_ace_music_flash_cover.json
+        inject:
+          prompt:      { node: "2", path: inputs.value }
+          lyrics:      { node: "3", path: inputs.value }
+          seconds:     { node: "4", path: inputs.value }
+          seed:        { node: "5", path: inputs.seed }
+          prefix:      { node: "28", path: inputs.filename_prefix }
+        audio_input:
+          node: "45"
+        constraints:
+          size_policy: auto
+          size_step: 32
+          min_edge: 256
+          max_edge: 2048
+          default_size: 1024x1024
+          n_max: 1
+          output_formats: [flac]
+          backgrounds: [opaque, auto]
+          duration_min: 1.0
+          duration_max: 600.0
+          duration_default: 60.0
+          duration_step: 1.0
+
       # ---- IndexTTS-2.5 语音合成（文本转语音，走同一音频任务协议） ----
       # input 为要朗读的文本；可选 voice 覆盖参考音色（后端 voice_name 原值），
       # language 覆盖语种；emotion 按名称覆盖情绪向量（0–1.2）。

@@ -161,6 +161,8 @@ class GenerationRequest:
     """How the request was routed (``text``/``image``/``reference``) for video."""
     images: list[bytes] = field(default_factory=list)
     image_names: list[str] = field(default_factory=list)
+    audio: bytes | None = None
+    audio_name: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     created: int = field(default_factory=lambda: int(time.time()))
 
@@ -181,6 +183,11 @@ class GenerationRequest:
             "seed": self.seed,
             "seconds": self.seconds,
             "input_images": len(self.images),
+            "input_audio": (
+                {"name": self.audio_name or "reference.flac", "bytes": len(self.audio)}
+                if self.audio
+                else None
+            ),
             "extra": self.extra,
         }
 
@@ -252,6 +259,18 @@ def validate_request(
         seconds = resolve_duration(req.seconds, constraints)
         out["seconds"] = seconds
     elif req.task_type.startswith("audio"):
+        slot = variant.audio_input
+        if slot is not None and slot.required and not req.audio:
+            raise ValidationError(
+                f"model {variant.alias!r} requires a reference audio upload "
+                "(multipart field 'audio')",
+                param="audio",
+            )
+        if slot is None and req.audio:
+            raise UnsupportedParameterError(
+                f"model {variant.alias!r} does not accept reference audio",
+                param="audio",
+            )
         out = {"output_format": "flac", "quality_params": {}}
         out["seconds"] = resolve_duration(req.seconds, constraints, snap_frames=False)
     else:

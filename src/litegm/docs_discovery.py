@@ -77,6 +77,11 @@ def _constraint_lines(variant: Any, task_name: str = "") -> list[str]:
             bits.append(f"{len(variant.voices)} reference voices")
         if variant.languages:
             bits.append("languages " + ",".join(variant.languages))
+        if variant.audio_input is not None:
+            bits.append(
+                "accepts a reference audio file in multipart field `audio`"
+                + (" (required)" if variant.audio_input.required else " (optional)")
+            )
         return bits
     bits.append(f"size_policy={c.size_policy}, default_size={c.default_size}, "
                 f"edges {c.min_edge}-{c.max_edge} step {c.size_step}")
@@ -282,14 +287,18 @@ def llms_txt(state: Any, *, base_url: str | None = None) -> str:
     add(f"- [POST {base}/v1/audio/generations]({base}/v1/audio/generations): JSON or "
         "multipart with `input` (music description, or the text to speak for TTS "
         "models), `lyrics`, `seconds`, `model`, `seed`; TTS models also accept "
-        "`voice`, `language`, `emotion`, `emotion_alpha` and `duration_factor`.")
+        "`voice`, `language`, `emotion`, `emotion_alpha` and `duration_factor`. "
+        "Reference-audio models (covers) require one multipart `audio` file "
+        "(FLAC/WAV/MP3/OGG/OPUS/M4A/AAC, max 100MB); check "
+        "`capabilities.accepts_audio_input` / `audio_input_required`.")
     add(f"- [POST {base}/v1/audio/speech]({base}/v1/audio/speech): OpenAI-compatible "
         "synchronous TTS with `model`, `input`, `voice`, `response_format` "
         "(`mp3` by default; also opus/aac/flac/wav/pcm), `speed`; returns the audio "
         "bytes directly. TTS extensions: `language`, `emotion`, `emotion_alpha`, "
         "`duration_factor`.")
     add(f"- [GET {base}/v1/audio/{{id}}]({base}/v1/audio/{{id}}): poll status/progress.")
-    add(f"- [GET {base}/v1/audio/{{id}}/content]({base}/v1/audio/{{id}}/content): download FLAC.")
+    add(f"- [GET {base}/v1/audio/{{id}}/content]({base}/v1/audio/{{id}}/content): download "
+        "the generated audio (the workflow's format, e.g. MP3 or FLAC).")
     add(f"- [GET {base}/v1/audio]({base}/v1/audio) and DELETE `{base}/v1/audio/{{id}}`: list "
         "and delete jobs.")
     add("")
@@ -301,7 +310,10 @@ def llms_txt(state: Any, *, base_url: str | None = None) -> str:
         "`duration_factor` (0.5..2) and `reference_text` only for models that "
         "advertise them; omit a field to keep the workflow template's default. "
         "Invalid keys/values are rejected before GPU work. With the OpenAI SDK pass "
-        "them through `extra_body` (raw JSON: top-level fields).")
+        "them through `extra_body` (raw JSON: top-level fields). Models with "
+        "`accepts_audio_input` also take a multipart `audio` file; `lyrics` is "
+        "optional there (empty = instrumental), and the caption describes the new "
+        "arrangement rather than transcribing the reference.")
     add("")
     add("```python")
     add("r = client.audio.speech.create(")
@@ -530,7 +542,11 @@ _ENDPOINT_DOCS: dict[str, dict[str, Any]] = {
             "accept `voice` (the backend's `voice_name` value), `language`, "
             "`emotion` (name -> strength), `emotion_alpha` and `duration_factor`; "
             "read `GET /v1/models` capabilities (`accepts_*`, `voices`, "
-            "`languages`, `emotion_keys`) before sending them. Omitted fields keep "
+            "`languages`, `emotion_keys`) before sending them. Reference-audio "
+            "models (music covers) advertise `accepts_audio_input` and require "
+            "one multipart `audio` file (max 100MB); the caption describes the "
+            "new singer/arrangement and `lyrics` is the new lyric text, not a "
+            "transcript of the reference. Omitted fields keep "
             "the workflow template's defaults. Duration must fall inside the "
             "model's configured range. Poll `GET /v1/audio/{audio_id}` and download "
             "`/content` when completed."

@@ -147,6 +147,19 @@ class ImageSlots(BaseModel):
     batch: ImageSlot | None = None
 
 
+class AudioInputSlot(BaseModel):
+    """Runtime audio input (e.g. a ``LoadAudio`` node for a cover workflow).
+
+    The gateway uploads the request's audio file to the backend and writes the
+    resulting input name into ``node`` at ``path``. ``required`` models reject a
+    request without an audio file before any GPU work.
+    """
+
+    node: str
+    path: str = "inputs.audio"
+    required: bool = True
+
+
 class ModelConstraints(BaseModel):
     size_policy: SizePolicy = "auto_or_explicit"
     size_step: int = 32
@@ -209,6 +222,8 @@ class ModelVariant(BaseModel):
     image_targets: dict[str, str] = Field(default_factory=dict)
     """Maps uploaded images onto arbitrary node inputs, e.g.
     ``{"ref_images.ref_image_0": "137", "ref_images.ref_image_1": "139"}``."""
+    audio_input: AudioInputSlot | None = None
+    """Runtime audio upload target (only audio workflows such as music covers)."""
     mask_policy: MaskPolicy = "unsupported"
     fallbacks: list[str] = Field(default_factory=list)
 

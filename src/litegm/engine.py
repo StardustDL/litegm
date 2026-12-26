@@ -37,11 +37,13 @@ from .requests import GenerationRequest, validate_request
 from .storage import ArtifactStore, guess_mime, inspect_image
 from .store import Task, TaskStore
 from .workflow import (
+    audio_input_node_ids,
     compile_workflow,
     extra_inject_values,
     load_image_node_ids,
     nodes_missing_inputs,
     validate_against_backend,
+    wire_audio,
     wire_images,
 )
 
@@ -253,6 +255,9 @@ class Engine:
         uploads: list[str] = []
         if req.images:
             uploads = await self._upload_images(client, task.id, req)
+        audio_upload: str | None = None
+        if req.audio:
+            audio_upload = await self._upload_audio(client, task.id, req)
 
         normalized = validate_request(req, variant, is_edit=req.task_type.endswith("edit"))
         quality_params = normalized.get("quality_params") or {}
@@ -277,6 +282,11 @@ class Engine:
         object_info = await self._object_info(client)
         skip: set[str] = set()
         probe = compile_workflow(cfg, variant, {**base_values, "seed": int(normalized["seed"])})
+        if audio_upload is not None:
+            wire_audio(probe.workflow, variant, audio_upload)
+            # The uploaded file name is a runtime value; ComfyUI resolves it
+            # when executing the LoadAudio node.
+            skip |= audio_input_node_ids(variant)
         if req.images:
             wire_images(probe.workflow, variant, target_image=uploads[0],
                         reference_images=uploads[1:])
@@ -295,6 +305,8 @@ class Engine:
         for i in range(total):
             seed = base_seed + i
             compiled = compile_workflow(cfg, variant, {**base_values, "seed": seed})
+            if audio_upload is not None:
+                wire_audio(compiled.workflow, variant, audio_upload)
             if req.images:
                 wire_images(
                     compiled.workflow,
@@ -369,6 +381,18 @@ class Engine:
             )
             names.append(await client.upload_image(path))
         return names
+
+    async def _upload_audio(self, client: ComfyClient, task_id: str, req: GenerationRequest) -> str:
+        raw_name = req.audio_name or "reference.flac"
+        base = os.path.basename(raw_name.replace("\\", "/")) or "reference.flac"
+        # Prefix with the task id so concurrent tasks cannot collide on the backend.
+        stored = f"litegm_{task_id[5:21]}_audio_{base}"
+        path = self._artifacts.save_upload(stored, req.audio or b"")
+        self._tasks.add_input_image(
+            task_id, len(req.images), base, str(path), len(req.audio or b""),
+            mime_type=guess_mime(base), role="audio",
+        )
+        return await client.upload_audio(path)
 
     async def _poll(self, client: ComfyClient, task_id: str, prompt_id: str):
         """Wait for a prompt to finish, advancing an estimated progress.

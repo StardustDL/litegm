@@ -68,6 +68,9 @@ TTS 模型还会声明可用的扩展参数目录，agent 应先读这里再传�
 不同 TTS workflow 的 `voices` / `languages` / `emotion_keys` 可能不同，均由配置声明；不要假设
 `index-tts-2.5` 是唯一别名，也不要写死上面的取值。
 
+音频模型的能力里还包含 `accepts_audio_input` 与 `audio_input_required`：两者为 true 时，
+`POST /v1/audio/generations` 接受 multipart 的 `audio` 文件作为参考音频（音乐 Cover 工作流）。
+
 ## 视频生成（OpenAI 原生异步协议）
 
 | 方法 | 路径 | 说明 |
@@ -196,14 +199,59 @@ curl -s http://127.0.0.1:8080/v1/audio/generations \
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| POST | `/v1/audio/generations` | `input`（音乐描述 caption，或 TTS 待朗读文本）、`lyrics`、`seconds`、`model`、`seed`；TTS 还可选 `voice`、`language`、`reference_text`、`emotion`、`emotion_alpha`、`duration_factor` |
+| POST | `/v1/audio/generations` | `input`（音乐描述 caption，或 TTS 待朗读文本）、`lyrics`、`seconds`、`model`、`seed`；TTS 还可选 `voice`、`language`、`reference_text`、`emotion`、`emotion_alpha`、`duration_factor`；参考音频模型需 multipart 文件 `audio` |
 | GET | `/v1/audio/{id}` | 轮询状态与进度 |
-| GET | `/v1/audio/{id}/content` | 下载 FLAC |
+| GET | `/v1/audio/{id}/content` | 下载生成的音频（格式随模型：ACE 纯音为 MP3 V0，其余音乐/TTS 异步产物为 FLAC） |
 | GET | `/v1/audio` | 任务列表 |
 | DELETE | `/v1/audio/{id}` | 删除任务与产物 |
 
-模型别名：`minimax-music3`（音乐，时长范围 5–300s，默认 30s）、`index-tts-2.5`
-（文本转语音）。
+音乐模型别名（示例配置）：
+
+| 别名 | 渲染链路 | 产物 | 输入要点 |
+|------|----------|------|----------|
+| `minimax-music3` | MiniMax Music3 | FLAC | `input` 为音乐描述，`lyrics` 为歌词；时长 5–300s，默认 30s |
+| `ace-music-flash` | ACE Music Flash v1（纯 ACE） | MP3 V0 | 单个 Seed 同时驱动写谱/音频码与 KSampler；时长 1–600s，默认 60s；最快 |
+| `ace-music-flash-yue2` | ACE Music Flash 写谱与音频码 → YuE2 渲染 | FLAC | 字段同上；人声/编曲更细腻，耗时更长 |
+| `ace-music-flash-cover` | SheetSage2 提取参考旋律 → ACE 重新编曲 → YuE2 渲染 | FLAC | 必填 multipart `audio` 参考音频（≤100MB）；`input` 描述新的歌手与编曲，`lyrics` 写新歌词；时长 1–600s，默认 60s |
+| `index-tts-2.5` | IndexTTS-2.5 | FLAC（异步） | 文本转语音，见下方 TTS 说明 |
+
+三个 ACE 别名共用同一套字段语义：`input`（或 `caption`/`prompt`）写入 Caption，描述曲风、
+人声、BPM、调性与编曲；`lyrics` 写入 Lyrics，支持 `[Verse]`/`[Chorus]` 等段落标签，
+**留空表示纯音乐**；`seconds`（或 `duration`）是**最长时长上限**（1–600s，默认 60s，
+实际长度可能更短，由工作流决定）；`seed` 为可选随机种子，省略时随机生成。
+`ace-music-flash` 与 `ace-music-flash-yue2` 可直接用 JSON；也可以使用 multipart。
+
+`ace-music-flash-cover` 必须用 `multipart/form-data` 上传一个 `audio` 文件（FLAC/WAV/MP3/
+OGG/OPUS/M4A/AAC，不超过 100MB，字段名固定为 `audio`）。工作流只从参考音频提取旋律：
+不会自动转写原歌词，也不能克隆原歌手音色——请在 `input` 里描述想要的新演唱方式/新编曲，
+并在 `lyrics` 里提供新歌词（留空则按纯音乐处理）。缺少 `audio` 会在提交 ComfyUI 前返回 400；
+非参考音频模型携带 `audio` 也会被 400 拒绝（`unsupported_parameter`）。上传的参考音频会随任务
+保存在本地产物存储中并记录到审计，供管理台预览与重试。
+
+```bash
+# ACE Music Flash：快速生成（JSON；返回 audio 任务对象，随后轮询）
+curl -s http://127.0.0.1:8080/v1/audio/generations \
+  -H "Authorization: Bearer $LITEGM_MASTER_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"ace-music-flash","input":"warm indie-folk, 104 BPM, female lead, acoustic guitar and brushed drums","lyrics":"[Verse]\nMorning ferry hums against the pier","seconds":60,"seed":42}'
+
+# ACE Music Flash + YuE2：只换 model 即可得到 FLAC 渲染版本
+curl -s http://127.0.0.1:8080/v1/audio/generations \
+  -H "Authorization: Bearer $LITEGM_MASTER_KEY" -H "Content-Type: application/json" \
+  -d '{"model":"ace-music-flash-yue2","input":"intimate late-night jazz ballad, male baritone, piano and upright bass","lyrics":"[Verse]\nLast train rattles down the coast tonight","seconds":60}'
+
+# ACE Music Flash Cover：multipart 上传参考音频（必填）
+curl -s http://127.0.0.1:8080/v1/audio/generations \
+  -H "Authorization: Bearer $LITEGM_MASTER_KEY" \
+  -F "model=ace-music-flash-cover" \
+  -F "input=intimate late-night jazz ballad, 84 BPM, deep warm male baritone, felt piano and muted trumpet" \
+  -F "lyrics=[Verse] Leave one light on by the window" \
+  -F "seconds=60" -F "seed=42" \
+  -F "audio=@reference.flac"
+```
+
+这三个 ACE 工作流要求 gb10 上安装 `ace_music_v1_flash_int8_convrot.safetensors`；YuE2 与 Cover
+还需要 `yue2_3b_int8_convrot.safetensors`，Cover 额外需要 `sheetsage2_bf16.safetensors` 及对应
+自定义节点。缺少权重/节点时该别名在提交前校验失败，不影响其它模型。
 
 TTS 的 `input` 是要朗读的文本；`voice` 传后端 `voice_name` 的原值（例如
 `voices_examples/higgs_audio/zh_man_sichuan.wav`），`language` 取后端支持的语种（如 `Chinese`），

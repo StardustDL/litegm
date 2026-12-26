@@ -3,7 +3,7 @@
 Music generation has no stable OpenAI endpoint, so litegm exposes an asynchronous
 extension shaped like its video protocol:
 
-* ``POST /v1/audio/generations`` — create a job (JSON or multipart)
+* ``POST /v1/audio/generations`` — create a job (JSON or multipart; optional ``audio`` file)
 * ``GET  /v1/audio/{id}``        — poll status/progress
 * ``GET  /v1/audio/{id}/content`` — download the audio file
 * ``GET  /v1/audio``             — list jobs
@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
+from starlette.datastructures import UploadFile as FormUploadFile
 
 from .api import _require_api_key, run_task_sync
 from .config import Config
@@ -51,6 +52,7 @@ AUDIO_STATUS = {
 }
 
 SPEECH_FORMATS = ("mp3", "opus", "aac", "flac", "wav", "pcm")
+MAX_AUDIO_UPLOAD_BYTES = 100 * 1024 * 1024
 _SPEECH_MIME = {
     "mp3": "audio/mpeg",
     "opus": "audio/ogg",
@@ -316,17 +318,26 @@ async def create_audio(request: Request) -> Any:
     JSON body: ``{"model", "input", "lyrics", "seconds", "seed"}`` plus the
     model-specific optional fields ``voice``, ``language``, ``reference_text``,
     ``emotion``, ``emotion_alpha`` and ``duration_factor`` (used by TTS models).
-    Multipart is also accepted with the same field names.
+    Multipart accepts the same fields and one ``audio`` file for reference-audio
+    models (e.g. music covers); the file is uploaded to the backend per task.
     """
     state = request.app.state
     cfg: Config = state.config
     engine: Engine = state.engine
 
     payload: dict[str, Any]
+    audio_upload: FormUploadFile | None = None
     content_type = request.headers.get("content-type", "")
     if content_type.startswith("multipart/form-data"):
         form = await request.form()
-        payload = {k: v for k, v in form.items() if isinstance(v, str)}
+        payload = {}
+        for key, value in form.multi_items():
+            if isinstance(value, str):
+                payload[key] = value
+            elif key == "audio" and isinstance(value, FormUploadFile):
+                if audio_upload is not None:
+                    raise ValidationError("only one audio upload is supported", param="audio")
+                audio_upload = value
     else:
         try:
             body = await request.json()
@@ -340,6 +351,22 @@ async def create_audio(request: Request) -> Any:
     if not isinstance(caption, str) or not caption.strip():
         raise ValidationError("input (caption) is required", param="input")
     alias = _resolve_audio_model(cfg, payload.get("model"))
+    variant = cfg.variant("audio.generate", alias)
+    audio_bytes: bytes | None = None
+    audio_name: str | None = None
+    if audio_upload is not None:
+        if variant.audio_input is None:
+            raise UnsupportedParameterError(
+                f"model {alias!r} does not accept reference audio", param="audio"
+            )
+        audio_name = Path(audio_upload.filename or "reference.flac").name or "reference.flac"
+        audio_bytes = await audio_upload.read()
+        if not audio_bytes:
+            raise ValidationError("empty audio upload", param="audio")
+        if len(audio_bytes) > MAX_AUDIO_UPLOAD_BYTES:
+            raise ValidationError(
+                f"{audio_name} exceeds {MAX_AUDIO_UPLOAD_BYTES // (1024 * 1024)}MB", param="audio"
+            )
 
     seconds: float | None = None
     raw_seconds = payload.get("seconds") or payload.get("duration")
@@ -367,6 +394,8 @@ async def create_audio(request: Request) -> Any:
         seed=seed,
         output_format="flac",
         background="opaque",
+        audio=audio_bytes,
+        audio_name=audio_name,
         extra=extra,
     )
     task = await engine.submit(req)

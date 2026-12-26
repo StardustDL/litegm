@@ -242,6 +242,25 @@ def wire_images(
     }
 
 
+# -- audio input wiring -----------------------------------------------------
+
+
+def wire_audio(workflow: dict[str, Any], variant: ModelVariant, name: str) -> None:
+    """Write the uploaded backend input name into the configured audio slot."""
+    slot = variant.audio_input
+    if slot is None:
+        raise ValidationError("this model does not accept input audio", param="audio")
+    if not name:
+        raise ValidationError("audio input name is empty", param="audio")
+    _set_path(workflow, slot.node, slot.path, name)
+
+
+def audio_input_node_ids(variant: ModelVariant) -> set[str]:
+    """Node(s) whose inputs are supplied by a runtime audio upload."""
+    slot = variant.audio_input
+    return {slot.node} if slot is not None else set()
+
+
 # -- validation -------------------------------------------------------------
 
 

@@ -606,6 +606,8 @@ async def list_models(request: Request) -> dict[str, Any]:
                     "accepts_emotion_alpha": "emotion_alpha" in m.inject,
                     "accepts_duration_factor": "duration_factor" in m.inject,
                     "accepts_reference_text": "reference_text" in m.inject,
+                    "accepts_audio_input": m.audio_input is not None,
+                    "audio_input_required": bool(m.audio_input and m.audio_input.required),
                     **(
                         {"emotion_keys": m.inject_object["emotion"].keys}
                         if "emotion" in m.inject_object and m.inject_object["emotion"].keys

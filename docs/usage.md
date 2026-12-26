@@ -96,11 +96,21 @@ with open("person.png", "rb") as fh:
 | `qwen-image-2.1-turbo-edit` / `-pe` | 图片编辑 | 默认编辑；`-pe` 启用编辑提示词增强 |
 | `qwen-image-2.1-edit` | 图片编辑 | base 权重编辑，单图/多图均可 |
 | `minimax-h3-image` | 文生图 + 图像编辑 | MiniMax H3 Image，尺寸需 32 的倍数；编辑时输出尺寸跟随输入图，prompt 用 `<Picture 1>`、`<Picture 2>` 指代输入图；不支持负面词、cfg 与 mask |
+| `minimax-music3` | 音乐生成（异步） | MiniMax Music3，时长 5–300s，默认 30s，产物 FLAC |
+| `ace-music-flash` | 音乐生成（异步） | ACE Music Flash v1 纯 ACE 快速出歌，时长 1–600s，默认 60s，产物 MP3 V0；`lyrics` 留空为纯音乐 |
+| `ace-music-flash-yue2` | 音乐生成（异步） | ACE 写谱 + YuE2 渲染，字段同上，产物 FLAC，耗时更长 |
+| `ace-music-flash-cover` | 音乐 Cover（异步） | 需 multipart 上传 `audio` 参考音频；`input` 描述新编曲/歌手，`lyrics` 写新歌词，产物 FLAC；只提取旋律，不克隆音色 |
+| `index-tts-2.5` | 语音合成 | IndexTTS-2.5 TTS；同步 `/v1/audio/speech` 或异步 `/v1/audio/generations` |
 
 `minimax-h3-image` 需要目标 ComfyUI 安装 H3 图像权重（`minimax_h3_image_pruned_*`）、
 `minimax_h3_image_vae_fp16.safetensors` 与 `qwen3vl_32b_minimax_h3_*` 文本编码器，
 并支持 `MiniMaxH3ImageConditioning` 节点；缺任意一项时该别名会在 `pixi run check`
 与提交前校验中被拒绝，不影响其它模型。
+
+ACE 系音乐别名需要目标后端安装 `ace_music_v1_flash_int8_convrot.safetensors`；
+`ace-music-flash-yue2` / `ace-music-flash-cover` 还需要 `yue2_3b_int8_convrot.safetensors`，
+Cover 另需 `sheetsage2_bf16.safetensors` 与 SheetSage2 音频编码节点。字段与 curl 示例见
+[docs/api.md](api.md) 的“音频生成”一节。
 
 别名完全由配置决定，增删模型只需改 `.config/litegm.yaml`，无需改代码。
 
@@ -311,5 +321,4 @@ docker compose up -d --build
 缩略图接口（`/admin/api/artifacts/{id}/thumb`、`/admin/api/tasks/{id}/inputs/{idx}/thumb`）
 对图片生成缓存缩略图；视频在 `ffmpeg` 可用时（容器镜像与本机 pixi 环境均已内置）自动截取
 首帧，否则显示占位帧。
-
 

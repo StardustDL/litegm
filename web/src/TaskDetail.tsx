@@ -476,7 +476,7 @@ export default function TaskDetailView({ id, refreshKey, onBack, onChanged, onOp
             <div className="flex items-center justify-between border-b border-white/[0.07] px-4 py-3">
               <div>
                 <div className="eyebrow">输入对照</div>
-                <div className="mt-1 text-[0.8125rem] text-fg-300">编辑目标与参考图 · 与最终产物逐项比对</div>
+                <div className="mt-1 text-[0.8125rem] text-fg-300">上传的参考素材 · 与最终产物逐项比对</div>
               </div>
               {detail.input_images.length === 0 && <Chip tone="gray">纯文本任务</Chip>}
             </div>
@@ -485,7 +485,7 @@ export default function TaskDetailView({ id, refreshKey, onBack, onChanged, onOp
                 <span className="grid h-9 w-9 place-items-center rounded-lg border border-white/10 bg-white/[0.03] text-fg-500">
                   <IconCode size={16} />
                 </span>
-                本次请求没有上传图片，直接由提示词生成。
+                本次请求没有上传参考素材，直接由提示词生成。
               </div>
             ) : (
               <div className="grid gap-0 md:grid-cols-2">
@@ -503,7 +503,7 @@ export default function TaskDetailView({ id, refreshKey, onBack, onChanged, onOp
                     {detail.input_images.map((img) => (
                       <div key={img.index} className="flex items-center gap-2 text-2xs text-fg-500">
                         <span className={`pill ${img.role === "target" ? "pill-amber" : "pill-violet"}`}>
-                          {img.role === "target" ? "编辑目标 <image1>" : `参考图 <image${img.index + 1}>`}
+                          {img.role === "target" ? "编辑目标 <image1>" : img.role === "audio" ? "参考音频" : `参考图 <image${img.index + 1}>`}
                         </span>
                         <span className="truncate font-mono text-fg-400">{img.filename}</span>
                         <span className="ml-auto font-mono">{img.width && img.height ? `${img.width}×${img.height}` : "—"}</span>
@@ -943,6 +943,26 @@ function PrintTile({ artifact, onOpen, hero }: { artifact: Artifact; onOpen: () 
 }
 
 function InputTile({ img, onOpen }: { img: InputImage; onOpen: () => void }) {
+  if (img.role === "audio" || img.mime_type?.startsWith("audio/")) {
+    return (
+      <div className="print-frame group relative block overflow-hidden text-left">
+        <div className="relative bg-ink-950 p-3">
+          <div className="mb-2 flex items-center gap-1.5 text-2xs text-jade-300">
+            <IconAudio size={12} />
+            <span className="truncate font-mono text-fg-400" title={img.filename}>{img.filename}</span>
+          </div>
+          <audio src={img.url} controls preload="metadata" className="w-full" />
+          <span className="absolute left-1.5 top-1.5">
+            <span className="pill pill-violet">参考音频</span>
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5 border-t border-white/[0.06] bg-ink-900/60 px-2 py-1">
+          <span className="truncate font-mono text-2xs text-fg-400">{img.filename}</span>
+          <span className="ml-auto shrink-0 font-mono text-2xs text-fg-500">{fmtBytes(img.size_bytes)}</span>
+        </div>
+      </div>
+    );
+  }
   return (
     <button type="button" onClick={onOpen} className="print-frame group relative block overflow-hidden text-left" aria-label={`预览输入 ${img.filename}`}>
       <div className="checker relative aspect-square overflow-hidden">
@@ -981,12 +1001,14 @@ function InputLightbox({
     return () => window.removeEventListener("keydown", onKey);
   }, [index, inputs.length, onClose, onIndex]);
   if (!img) return null;
+  const isAudio = img.role === "audio" || Boolean(img.mime_type?.startsWith("audio/"));
+  const roleLabel = img.role === "target" ? "编辑目标" : isAudio ? "参考音频" : "参考图";
   return (
     <Modal
       open
       onClose={onClose}
       title={img.filename}
-      subtitle={`${img.role === "target" ? "编辑目标" : "参考图"} · ${img.width && img.height ? `${img.width}×${img.height}` : "—"} · ${fmtBytes(img.size_bytes)}`}
+      subtitle={`${roleLabel} · ${img.width && img.height ? `${img.width}×${img.height}` : isAudio ? "音频" : "—"} · ${fmtBytes(img.size_bytes)}`}
       width="max-w-4xl"
       footer={
         <>
@@ -1006,9 +1028,19 @@ function InputLightbox({
         </>
       }
     >
-      <div className="checker overflow-hidden rounded-xl border border-white/[0.08]">
-        <img src={img.url} alt={img.filename} className="max-h-[62vh] w-full object-contain" />
-      </div>
+      {isAudio ? (
+        <div className="rounded-xl border border-white/[0.08] bg-ink-950 p-6">
+          <div className="mb-3 flex items-center gap-2 text-xs text-fg-300">
+            <IconAudio size={15} className="text-jade-300" />
+            <span className="truncate font-mono">{img.filename}</span>
+          </div>
+          <audio src={img.url} controls preload="metadata" className="w-full" />
+        </div>
+      ) : (
+        <div className="checker overflow-hidden rounded-xl border border-white/[0.08]">
+          <img src={img.url} alt={img.filename} className="max-h-[62vh] w-full object-contain" />
+        </div>
+      )}
     </Modal>
   );
 }
